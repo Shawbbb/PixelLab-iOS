@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><defs>
+<radialGradient id="ch" cx="50%" cy="50%" r="52%"><stop offset="0%" stop-color="#06080C"/><stop offset="68%" stop-color="#0C1018"/><stop offset="92%" stop-color="#161D2A"/><stop offset="100%" stop-color="#080A0E"/></radialGradient>
+<radialGradient id="ar" cx="38%" cy="35%" r="68%"><stop offset="0%" stop-color="#7EA6B8" stop-opacity="0.28"/><stop offset="45%" stop-color="#4B5B78" stop-opacity="0.16"/><stop offset="82%" stop-color="#584C6E" stop-opacity="0.12"/><stop offset="100%" stop-color="#090B0F" stop-opacity="0"/></radialGradient>
+<radialGradient id="fl" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/><stop offset="18%" stop-color="#E4F0F7" stop-opacity="0.65"/><stop offset="48%" stop-color="#8EB4C9" stop-opacity="0.22"/><stop offset="100%" stop-color="#5E7B94" stop-opacity="0"/></radialGradient>
+<radialGradient id="gh" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#8CB5C4" stop-opacity="0.02"/><stop offset="70%" stop-color="#8CB5C4" stop-opacity="0.06"/><stop offset="87%" stop-color="#A6CEDC" stop-opacity="0.26"/><stop offset="100%" stop-color="#8CB5C4" stop-opacity="0"/></radialGradient>
+<radialGradient id="gw" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#E8D2C8" stop-opacity="0.26"/><stop offset="100%" stop-color="#8A6E82" stop-opacity="0"/></radialGradient>
+<clipPath id="hx"><path d="M 512.00,334.00 L 666.15,423.00 L 666.15,601.00 L 512.00,690.00 L 357.85,601.00 L 357.85,423.00 Z"/></clipPath></defs>
+<g clip-path="url(#hx)">
+<circle cx="512" cy="512" r="185" fill="url(#ch)"/>
+<circle cx="512" cy="512" r="134" fill="none" stroke="#9EB0C7" stroke-opacity="0.10" stroke-width="1.5"/>
+<circle cx="512" cy="512" r="102" fill="none" stroke="#7D93AD" stroke-opacity="0.12" stroke-width="1.2"/>
+<circle cx="512" cy="512" r="68" fill="none" stroke="#B4C6D9" stroke-opacity="0.09" stroke-width="1"/>
+<circle cx="512" cy="512" r="160" fill="url(#ar)"/>
+<path d="M 432,482 A 84,84 0 0,1 508,426" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="3" stroke-linecap="round"/>
+<path d="M 594,536 A 88,88 0 0,1 518,600" fill="none" stroke="#C8B4C4" stroke-opacity="0.28" stroke-width="6" stroke-linecap="round"/>
+<circle cx="534" cy="532" r="54" fill="url(#gh)"/>
+<circle cx="574" cy="566" r="24" fill="url(#gw)"/>
+<circle cx="468" cy="466" r="46" fill="url(#fl)"/>
+<circle cx="468" cy="466" r="7.5" fill="#FFFFFF" fill-opacity="0.95"/>
+</g></svg>

@@ -1,0 +1,39 @@
+{
+  "fill" : {
+    "automatic-gradient" : "extended-srgb:0.07800,0.08600,0.10600,1.00000"
+  },
+  "groups" : [
+    {
+      "name" : "Tally",
+      "layers" : [ { "name" : "tally", "image-name" : "tally.svg", "glass" : true } ],
+      "shadow" : { "kind" : "layer-color", "opacity" : 0.5 },
+      "translucency" : { "enabled" : false, "value" : 0 },
+      "specular" : true
+    },
+    {
+      "name" : "Aperture",
+      "layers" : [
+        { "name" : "blade0", "image-name" : "blade0.svg", "glass" : true },
+        { "name" : "blade1", "image-name" : "blade1.svg", "glass" : true },
+        { "name" : "blade2", "image-name" : "blade2.svg", "glass" : true },
+        { "name" : "blade3", "image-name" : "blade3.svg", "glass" : true },
+        { "name" : "blade4", "image-name" : "blade4.svg", "glass" : true },
+        { "name" : "blade5", "image-name" : "blade5.svg", "glass" : true }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.55 },
+      "translucency" : { "enabled" : true, "value" : 0.25 },
+      "specular" : true,
+      "lighting" : "individual"
+    },
+    {
+      "name" : "Lens",
+      "layers" : [ { "name" : "lens", "image-name" : "lens.svg", "glass" : false } ],
+      "shadow" : { "kind" : "none", "opacity" : 0 },
+      "translucency" : { "enabled" : false, "value" : 0 },
+      "specular" : false
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

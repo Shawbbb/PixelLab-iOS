@@ -1,0 +1,57 @@
+name: PixelLabCam
+options:
+  bundleIdPrefix: com.shaw
+  deploymentTarget:
+    iOS: "27.0"
+targets:
+  PixelLab:
+    type: application
+    platform: iOS
+    sources:
+      - path: PixelLabCam
+        excludes: ["AppIcon.icon/**"]
+      - path: PixelLabCam/AppIcon.icon
+        type: file
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: PixelLab
+        PRODUCT_BUNDLE_IDENTIFIER: com.shaw.pixellab
+        DEVELOPMENT_TEAM: ZF32KG88JP
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: PixelLab
+        INFOPLIST_KEY_NSCameraUsageDescription: "PixelLab 需要使用相机拍摄照片"
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "PixelLab 需要把照片存入相册"
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIRequiresFullScreen: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        MTL_COMPILER_FLAGS: "-fcikernel"
+        MTLLINKER_FLAGS: "-cikernel"
+  PixelLabUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: PixelLab
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shaw.pixellab.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: PixelLab
+        SWIFT_VERSION: "5.0"
+schemes:
+  PixelLab:
+    build:
+      targets:
+        PixelLab: all
+        PixelLabUITests: [test]
+    test:
+      targets: [PixelLabUITests]

@@ -1,0 +1,9 @@
+build/
+build-sim/
+DerivedData/
+*.xcresult
+*.ipa
+Payload/
+.DS_Store
+xcuserdata/
+*.xcuserstate

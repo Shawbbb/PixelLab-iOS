@@ -1,0 +1,86 @@
+[
+ {
+  "id": "standard",
+  "label": "Standard",
+  "mono": false,
+  "localContrast": 0,
+  "grain": 0
+ },
+ {
+  "id": "vivid",
+  "label": "Vivid",
+  "mono": false,
+  "localContrast": 0,
+  "grain": 0
+ },
+ {
+  "id": "positive-film",
+  "label": "Positive Film",
+  "mono": false,
+  "localContrast": 0,
+  "grain": 0
+ },
+ {
+  "id": "negative-film",
+  "label": "Negative Film",
+  "mono": false,
+  "localContrast": 0,
+  "grain": 0
+ },
+ {
+  "id": "bleach-bypass",
+  "label": "Bleach Bypass",
+  "mono": false,
+  "localContrast": 0,
+  "grain": 0
+ },
+ {
+  "id": "retro",
+  "label": "Retro",
+  "mono": false,
+  "localContrast": 0,
+  "grain": 0
+ },
+ {
+  "id": "hdr-tone",
+  "label": "HDR Tone",
+  "mono": false,
+  "localContrast": 0.25001,
+  "grain": 0
+ },
+ {
+  "id": "cross-processing",
+  "label": "Cross Processing",
+  "mono": false,
+  "localContrast": 0,
+  "grain": 0
+ },
+ {
+  "id": "monotone",
+  "label": "Monotone",
+  "mono": true,
+  "localContrast": 0,
+  "grain": 0
+ },
+ {
+  "id": "soft-monotone",
+  "label": "Soft Monotone",
+  "mono": true,
+  "localContrast": -0.18001,
+  "grain": 0
+ },
+ {
+  "id": "hard-monotone",
+  "label": "Hard Monotone",
+  "mono": true,
+  "localContrast": 0,
+  "grain": 0
+ },
+ {
+  "id": "hi-contrast-bw",
+  "label": "Hi-Contrast B&W",
+  "mono": true,
+  "localContrast": 0,
+  "grain": 0.35001
+ }
+]
