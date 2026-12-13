@@ -46,7 +46,11 @@ enum Developer {
         .cacheIntermediates: false,
     ])
     static let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
-    static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+    /// Output folder: defaults to the app's Documents, overridden to `sessionContentURL` in LockedCameraCapture.
+    static var outputDirectory: URL?
+    static var docs: URL {
+        outputDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
 
     static func process(_ job: CaptureJob) async -> Result {
         let base = "PL_\(stamp())_\(job.lens.id)_\(UUID().uuidString.prefix(8))"

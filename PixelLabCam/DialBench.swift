@@ -39,8 +39,12 @@ final class DialBench: NSObject {
     private func report() {
         let s = intervals.sorted()
         let p = { (q: Double) in s[min(s.count - 1, Int(Double(s.count) * q))] }
+        #if !APP_EXTENSION
         let screen = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen
         let target = 1000.0 / Double(screen?.maximumFramesPerSecond ?? 60)
+        #else
+        let target = 1000.0 / 60.0
+        #endif
         let hitches = intervals.filter { $0 > target * 1.5 }.count
         let msg = String(format: "DIAL_BENCH frames=%d target=%.1fms p50=%.1f p95=%.1f max=%.1f hitches(>1.5x)=%d", intervals.count, target, p(0.5), p(0.95), s.last ?? 0, hitches)
         print(msg)

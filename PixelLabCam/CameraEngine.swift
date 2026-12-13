@@ -17,6 +17,7 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var maxBracket = 0
     @Published var mirrorFront = false
     @Published var busy = false
+    @Published var controlsFullscreen = false
     @Published var lastThumb: UIImage?
     @Published var toast: String?
     @Published var uiRotation: Double = 0
@@ -36,6 +37,8 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var liveKelvin: Float = 5500
     @Published var liveFocus: Float = 0.5
     @Published var liveClip: Float = 0
+    @Published var liveMeterEV: Float = 0
+    private var lastAutoFollowTime: Date = .distantPast
 
     let session = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
@@ -52,7 +55,17 @@ final class CameraEngine: NSObject, ObservableObject {
     private var captureAngle: CGFloat = 90
     private let motion = CMMotionManager()
     var develop = DevelopSettings()
+    var cameraControlSliders = true {
+        didSet {
+            guard oldValue != cameraControlSliders, let d = device else { return }
+            reconfigureControls(for: d, front: lens.isFront)
+        }
+    }
     var onDeviceChange: ((AVCaptureDevice) -> Void)?
+    var onLookChange: ((Look) -> Void)?
+    private var zoomControlPicker: AVCaptureIndexPicker?
+    private var lookControlPicker: AVCaptureIndexPicker?
+    private var evControlSlider: AVCaptureSystemExposureBiasSlider?
 
     /// True when there is no camera (simulator): the UI runs on a demo image with fixed readouts.
     @Published var demo = false
@@ -68,6 +81,7 @@ final class CameraEngine: NSObject, ObservableObject {
             return
         }
         guard await AVCaptureDevice.requestAccess(for: .video) else { started = false; toast = "没有相机权限，请在设置中允许访问"; return }
+        session.automaticallyConfiguresApplicationAudioSession = false
         session.beginConfiguration()
         session.sessionPreset = .photo
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
@@ -75,6 +89,7 @@ final class CameraEngine: NSObject, ObservableObject {
         if AVCaptureDevice.default(Lens.front.type, for: .video, position: .front) == nil { frontLens = .frontFallback }
         select(.back1x)
         startMotion()
+        applyHaptics(PLHaptics.enabled)
         let s = session
         busy = true
         await withCheckedContinuation { continuation in
@@ -84,7 +99,20 @@ final class CameraEngine: NSObject, ObservableObject {
             }
         }
         busy = false
-        if !s.isRunning { toast = "相机启动失败" }
+        if !s.isRunning {
+            // In LockedCameraCapture extensions, hardware handoff can take a moment before isRunning flips true.
+            try? await Task.sleep(for: .seconds(1.0))
+            if !s.isRunning { toast = "相机启动失败" }
+        }
+    }
+
+    func applyHaptics(_ enabled: Bool) {
+        sessionQueue.async {
+            let audio = AVAudioSession.sharedInstance()
+            try? audio.setCategory(.ambient, options: [.mixWithOthers])
+            try? audio.setAllowHapticsAndSystemSoundsDuringRecording(enabled)
+            try? audio.setActive(true)
+        }
     }
 
     // MARK: Lens
@@ -95,6 +123,7 @@ final class CameraEngine: NSObject, ObservableObject {
         if l.position == lens.position, device != nil {
             lens = l
             setZoom(pipeline.hardwareZoom(l))
+            syncZoomControl()
             return
         }
         guard let d = AVCaptureDevice.default(l.type, for: .video, position: l.position) else { toast = "\(l.label) 不可用"; return }
@@ -109,8 +138,10 @@ final class CameraEngine: NSObject, ObservableObject {
         }
         session.addInput(i)
         input = i
+        configureControls(for: d, front: l.isFront)
         session.commitConfiguration()
         lens = l
+        syncZoomControl()
         refreshCapabilities()
         observe(d)
         rotation = AVCaptureDevice.RotationCoordinator(device: d, previewLayer: nil)
@@ -130,6 +161,76 @@ final class CameraEngine: NSObject, ObservableObject {
         if demo { frontFrame = frontFrame == .portrait ? .landscape : .portrait; return }
         frontFrame = frontFrame == .portrait ? .landscape : .portrait
         applyFrontFrame()
+        syncZoomControl()
+    }
+
+    // MARK: Camera Control (hardware capture button slide controls)
+
+    private func reconfigureControls(for d: AVCaptureDevice, front: Bool) {
+        guard session.supportsControls else { return }
+        session.beginConfiguration()
+        configureControls(for: d, front: front)
+        session.commitConfiguration()
+        syncZoomControl()
+    }
+
+    private func configureControls(for d: AVCaptureDevice, front: Bool) {
+        guard session.supportsControls else { return }
+        for c in session.controls { session.removeControl(c) }
+        evControlSlider = nil
+        zoomControlPicker = nil
+        lookControlPicker = nil
+        guard cameraControlSliders else {
+            controlsFullscreen = false
+            return
+        }
+        session.setControlsDelegate(self, queue: sessionQueue)
+
+        let evSlider = AVCaptureSystemExposureBiasSlider(device: d) { [weak self] bias in
+            Task { @MainActor [weak self] in
+                guard let self, abs(self.ev - bias) > 0.01 else { return }
+                self.ev = bias
+            }
+        }
+        if session.canAddControl(evSlider) { session.addControl(evSlider) }
+        evControlSlider = evSlider
+
+        let titles = front ? ["竖向 3:4", "横向 4:3"] : Lens.back.map(\.label)
+        let zoomPicker = AVCaptureIndexPicker(front ? "画幅" : "焦段", symbolName: front ? "aspectratio" : "plus.magnifyingglass", localizedIndexTitles: titles)
+        zoomPicker.setActionQueue(.main) { [weak self] index in
+            guard let self else { return }
+            if front {
+                let target: FrontFrame = index == 0 ? .portrait : .landscape
+                if self.frontFrame != target { self.toggleFrontFrame() }
+            } else if Lens.back.indices.contains(index) {
+                let target = Lens.back[index]
+                if self.lens != target { self.select(target) }
+            }
+        }
+        if session.canAddControl(zoomPicker) { session.addControl(zoomPicker) }
+        zoomControlPicker = zoomPicker
+
+        let looks = Look.choices
+        let lookPicker = AVCaptureIndexPicker("风格", symbolName: "cube", localizedIndexTitles: looks.map(\.label))
+        if let idx = looks.firstIndex(of: develop.look) { lookPicker.selectedIndex = idx }
+        lookPicker.setActionQueue(.main) { [weak self] index in
+            guard let self, looks.indices.contains(index) else { return }
+            let chosen = looks[index]
+            if self.develop.look != chosen { self.onLookChange?(chosen) }
+        }
+        if session.canAddControl(lookPicker) { session.addControl(lookPicker) }
+        lookControlPicker = lookPicker
+    }
+
+    func syncZoomControl() {
+        guard let picker = zoomControlPicker else { return }
+        let idx = lens.isFront ? (frontFrame == .portrait ? 0 : 1) : (Lens.back.firstIndex(of: lens) ?? 0)
+        if picker.selectedIndex != idx { picker.selectedIndex = idx }
+    }
+
+    func syncLookControl(_ look: Look) {
+        guard let picker = lookControlPicker, let idx = Look.choices.firstIndex(of: look) else { return }
+        if picker.selectedIndex != idx { picker.selectedIndex = idx }
     }
 
     /// Native dynamic aspect ratio when the format supports it (iOS 26 Center Stage camera),
@@ -182,6 +283,14 @@ final class CameraEngine: NSObject, ObservableObject {
             d.observe(\.iso, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.iso; Task { @MainActor in self?.liveISO = v } },
             d.observe(\.exposureDuration, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.exposureDuration.seconds; Task { @MainActor in self?.liveShutter = v } },
             d.observe(\.lensPosition, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.lensPosition; Task { @MainActor in self?.liveFocus = v } },
+            d.observe(\.exposureTargetOffset, options: [.initial, .new]) { [weak self] dev, _ in
+                let offset = dev.exposureTargetOffset
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.liveMeterEV = offset
+                    self.autoFollowExposureIfNeeded(offset: offset)
+                }
+            },
             d.observe(\.deviceWhiteBalanceGains, options: [.initial, .new]) { [weak self] dev, _ in
                 let g = dev.deviceWhiteBalanceGains
                 let ok = [g.redGain, g.greenGain, g.blueGain].allSatisfy { $0 >= 1 && $0 <= dev.maxWhiteBalanceGain }
@@ -212,8 +321,11 @@ final class CameraEngine: NSObject, ObservableObject {
                 guard let self, let dev = self.device else { return }
                 let curISO = dev.iso
                 let curShutter = dev.exposureDuration.seconds
+                let curMeter = dev.exposureTargetOffset
                 if abs(curISO - self.liveISO) > 0.5 { self.liveISO = curISO }
                 if curShutter > 0, abs(curShutter - self.liveShutter) / max(curShutter, 1e-6) > 0.01 { self.liveShutter = curShutter }
+                if abs(curMeter - self.liveMeterEV) > 0.04 { self.liveMeterEV = curMeter }
+                self.autoFollowExposureIfNeeded(offset: curMeter)
             }
         }
     }
@@ -235,28 +347,91 @@ final class CameraEngine: NSObject, ObservableObject {
         do { try d.lockForConfiguration(); try body(d); d.unlockForConfiguration() } catch { toast = "设置失败：\(error.localizedDescription)" }
     }
 
+    private func configureAsync(_ body: @escaping @Sendable (AVCaptureDevice) -> Void) {
+        guard let d = device else { return }
+        sessionQueue.async {
+            guard (try? d.lockForConfiguration()) != nil else { return }
+            body(d)
+            d.unlockForConfiguration()
+        }
+    }
+
     private func setZoom(_ z: CGFloat) {
         configure { $0.videoZoomFactor = min(max(z, $0.minAvailableVideoZoomFactor), $0.maxAvailableVideoZoomFactor) }
     }
 
     func applyExposure() {
-        configure { d in
-            if iso == nil && shutter == nil {
+        let isoVal = iso, shutterVal = shutter
+        configureAsync { d in
+            if isoVal == nil && shutterVal == nil {
                 if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
             } else if d.isExposureModeSupported(.custom) {
                 let f = d.activeFormat
-                let t = min(max(shutter ?? d.exposureDuration.seconds, f.minExposureDuration.seconds), f.maxExposureDuration.seconds)
-                let i = min(max(iso ?? d.iso, f.minISO), f.maxISO)
+                let minT = f.minExposureDuration.seconds, maxT = min(1.0, f.maxExposureDuration.seconds)
+                let curT = max(d.exposureDuration.seconds, minT)
+                let curI = max(d.iso, f.minISO)
+                let t: Double
+                let i: Float
+                if let s = shutterVal, let isoManual = isoVal {
+                    // Full Manual (M): honor both user values exactly.
+                    t = min(max(s, minT), maxT)
+                    i = min(max(isoManual, f.minISO), f.maxISO)
+                } else if let s = shutterVal {
+                    // Shutter Priority (S): keep reciprocity immediately by scaling ISO to match EV.
+                    t = min(max(s, minT), maxT)
+                    let balancedISO = curI * Float(curT / t) * pow(2, -d.exposureTargetOffset)
+                    i = min(max(balancedISO, f.minISO), f.maxISO)
+                } else if let isoManual = isoVal {
+                    // ISO Priority: keep reciprocity immediately by scaling shutter to match EV.
+                    i = min(max(isoManual, f.minISO), f.maxISO)
+                    let balancedT = curT * Double(curI / i) * pow(2, Double(-d.exposureTargetOffset))
+                    t = min(max(balancedT, minT), maxT)
+                } else {
+                    return
+                }
                 d.setExposureModeCustom(duration: CMTime(seconds: t, preferredTimescale: 1_000_000), iso: i, completionHandler: nil)
             }
         }
     }
 
-    func applyEV() { configure { $0.setExposureTargetBias(min(max(ev, $0.minExposureTargetBias), $0.maxExposureTargetBias), completionHandler: nil) } }
+    /// Semi-auto exposure balancing: when only S or only ISO is manual, smoothly adjust the other
+    /// parameter using the live `exposureTargetOffset` meter so scene brightness stays balanced.
+    private func autoFollowExposureIfNeeded(offset: Float) {
+        guard !busy, abs(offset) > 0.08,
+              (iso == nil) != (shutter == nil),
+              Date().timeIntervalSince(lastAutoFollowTime) > 0.12 else { return }
+        lastAutoFollowTime = Date()
+        let isoVal = iso, shutterVal = shutter
+        let step = max(-2.0, min(2.0, -offset * 0.65))
+        configureAsync { d in
+            guard d.exposureMode == .custom else { return }
+            let f = d.activeFormat
+            let minT = f.minExposureDuration.seconds, maxT = min(1.0, f.maxExposureDuration.seconds)
+            let curT = max(d.exposureDuration.seconds, minT)
+            let curI = max(d.iso, f.minISO)
+            if let s = shutterVal, isoVal == nil {
+                let targetI = min(max(curI * pow(2, step), f.minISO), f.maxISO)
+                guard abs(targetI - curI) / max(curI, 1) > 0.02 else { return }
+                let t = min(max(s, minT), maxT)
+                d.setExposureModeCustom(duration: CMTime(seconds: t, preferredTimescale: 1_000_000), iso: targetI, completionHandler: nil)
+            } else if let isoManual = isoVal, shutterVal == nil {
+                let targetT = min(max(curT * pow(2, Double(step)), minT), maxT)
+                guard abs(targetT - curT) / max(curT, 1e-6) > 0.02 else { return }
+                let i = min(max(isoManual, f.minISO), f.maxISO)
+                d.setExposureModeCustom(duration: CMTime(seconds: targetT, preferredTimescale: 1_000_000), iso: i, completionHandler: nil)
+            }
+        }
+    }
+
+    func applyEV() {
+        let bias = ev
+        configureAsync { $0.setExposureTargetBias(min(max(bias, $0.minExposureTargetBias), $0.maxExposureTargetBias), completionHandler: nil) }
+    }
 
     func applyWB() {
-        configure { d in
-            if let k = kelvin, d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
+        let kVal = kelvin
+        configureAsync { d in
+            if let k = kVal, d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
                 var g = d.deviceWhiteBalanceGains(for: .init(temperature: k, tint: 0))
                 let m = d.maxWhiteBalanceGain
                 g.redGain = min(max(g.redGain, 1), m); g.greenGain = min(max(g.greenGain, 1), m); g.blueGain = min(max(g.blueGain, 1), m)
@@ -268,8 +443,9 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     func applyFocus() {
-        configure { d in
-            if let p = focus, d.isLockingFocusWithCustomLensPositionSupported {
+        let focusVal = focus
+        configureAsync { d in
+            if let p = focusVal, d.isLockingFocusWithCustomLensPositionSupported {
                 d.setFocusModeLocked(lensPosition: p, completionHandler: nil)
             } else if d.isFocusModeSupported(.continuousAutoFocus) {
                 d.focusMode = .continuousAutoFocus
@@ -294,11 +470,24 @@ final class CameraEngine: NSObject, ObservableObject {
 
     // MARK: Capture
 
+    /// Reliable capture rotation angle. In LockedCameraCapture extensions, `RotationCoordinator`
+    /// without a preview layer often reports 0° (landscape); fall back to sensor upright + gravity.
+    private func effectiveCaptureAngle(for d: AVCaptureDevice) -> CGFloat {
+        #if APP_EXTENSION
+        let base = d.uprightAngle(for: .portrait)
+        let delta: CGFloat = d.position == .front ? CGFloat(uiRotation) : CGFloat(-uiRotation)
+        return ((base + delta).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        #else
+        return captureAngle
+        #endif
+    }
+
     func capture() {
         if demo { toast = "模拟器：无相机"; return }
         guard !busy, let d = device else { return }
         if let c = photoOutput.connection(with: .video) {
-            if c.isVideoRotationAngleSupported(captureAngle) { c.videoRotationAngle = captureAngle }
+            let angle = effectiveCaptureAngle(for: d)
+            if c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
             if c.isVideoMirroringSupported {
                 c.automaticallyAdjustsVideoMirroring = false
                 c.isVideoMirrored = lens.isFront && mirrorFront && !pipeline.isRAW
@@ -359,8 +548,9 @@ final class CameraEngine: NSObject, ObservableObject {
         guard let job = inFlight.removeValue(forKey: id) else { return }
         if job.needsAppleRef && !job.rawFrames.isEmpty && session.isRunning {
             job.needsAppleRef = false
-            if let c = photoOutput.connection(with: .video) {
-                if c.isVideoRotationAngleSupported(captureAngle) { c.videoRotationAngle = captureAngle }
+            if let c = photoOutput.connection(with: .video), let d = device {
+                let angle = effectiveCaptureAngle(for: d)
+                if c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
                 if c.isVideoMirroringSupported {
                     c.automaticallyAdjustsVideoMirroring = false
                     c.isVideoMirrored = job.lens.isFront && mirrorFront
@@ -404,6 +594,19 @@ extension CameraEngine: AVCapturePhotoCaptureDelegate {
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
         let id = resolvedSettings.uniqueID
         DispatchQueue.main.async { MainActor.assumeIsolated { self.finish(id, error: error) } }
+    }
+}
+
+extension CameraEngine: AVCaptureSessionControlsDelegate {
+    nonisolated func sessionControlsDidBecomeActive(_ session: AVCaptureSession) {}
+    nonisolated func sessionControlsWillEnterFullscreenAppearance(_ session: AVCaptureSession) {
+        Task { @MainActor in self.controlsFullscreen = true }
+    }
+    nonisolated func sessionControlsWillExitFullscreenAppearance(_ session: AVCaptureSession) {
+        Task { @MainActor in self.controlsFullscreen = false }
+    }
+    nonisolated func sessionControlsDidBecomeInactive(_ session: AVCaptureSession) {
+        Task { @MainActor in self.controlsFullscreen = false }
     }
 }
 

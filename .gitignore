@@ -7,3 +7,4 @@ Payload/
 .DS_Store
 xcuserdata/
 *.xcuserstate
+build-dev/

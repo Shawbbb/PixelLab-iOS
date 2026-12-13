@@ -7,44 +7,90 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0A35962C4C7E4E089430F160 /* gr_negative-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = E972E53091C993D358DEFE04 /* gr_negative-film.lut */; };
 		10F66662A2EFD8C976F3CA2A /* gr_negative-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = E972E53091C993D358DEFE04 /* gr_negative-film.lut */; };
 		14502CEBD18C001909D3032B /* DialTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECDBD2B68A0DADAF66FAE079 /* DialTests.swift */; };
 		15FCAEBC70BA018FA257A7E7 /* gr_manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 7059C4C1E5186A8B32DE1993 /* gr_manifest.json */; };
+		162A2D783E15CA8F48AC086F /* gr_manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 7059C4C1E5186A8B32DE1993 /* gr_manifest.json */; };
+		1EE093B179F9294502ABBBED /* gr_positive-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = 6C0489CC4269A5E13823B454 /* gr_positive-film.lut */; };
+		24BD2D37E2ECB787BC7CFB92 /* OpenPixelLabIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */; };
 		25508AC93E20A4FFBC5B3858 /* gr_hi-contrast-bw.lut in Resources */ = {isa = PBXBuildFile; fileRef = B42CD700F2645755A28E768A /* gr_hi-contrast-bw.lut */; };
+		2BB4F22ACB6508C11C6FFD88 /* LICENSE-GRColorEngine.txt in Resources */ = {isa = PBXBuildFile; fileRef = DAD88DA5671E95C738C555CD /* LICENSE-GRColorEngine.txt */; };
 		2C108FF650A8EDEB824BFAB1 /* Looks.swift in Sources */ = {isa = PBXBuildFile; fileRef = F69B94233AA3E610ABD273E8 /* Looks.swift */; };
 		2F970DF50A8AB15B89458FEE /* Stacker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A91197438AF7A23DEA2FF3DD /* Stacker.swift */; };
+		37D475640CFAE16E6D7E2ECF /* gr_cross-processing.lut in Resources */ = {isa = PBXBuildFile; fileRef = D58A1235617B4F87D6892682 /* gr_cross-processing.lut */; };
 		3A076E7BDF872AFE6F3128B2 /* DialBench.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF886AD3395514AA632772D /* DialBench.swift */; };
+		3B4BD8685713327B7B9AE507 /* gr_hard-monotone.lut in Resources */ = {isa = PBXBuildFile; fileRef = A6DD8E95CED4F155233B2241 /* gr_hard-monotone.lut */; };
+		4161ECC01F88995DC3D1090D /* Developer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D472F14BB193955C1DFF447C /* Developer.swift */; };
 		45E2E6C2DE8B0CE2BDF2AB2F /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 75491FFC07387C50A643F086 /* AppIcon.icon */; };
 		462DBBFFFF63A9E5B40288D3 /* demo.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 3065E844DA35822A9AD55645 /* demo.jpg */; };
+		490DC6C5DBDCE880F81CF335 /* gr_monotone.lut in Resources */ = {isa = PBXBuildFile; fileRef = 82B9CBD522551C51F2553E4B /* gr_monotone.lut */; };
+		4D114196E7E0A8C9A4AE0FC6 /* PixelLabWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF63043CD967A8C2937D796F /* PixelLabWidgets.swift */; };
 		4D997C68A722638161C3B6EE /* gr_hdr-tone.lut in Resources */ = {isa = PBXBuildFile; fileRef = 586E95A7CCA3A2ED93C5E4C6 /* gr_hdr-tone.lut */; };
 		50210DC388AE4E3B31910BD8 /* gr_soft-monotone.lut in Resources */ = {isa = PBXBuildFile; fileRef = 37C67E061FE90C7041CAA74B /* gr_soft-monotone.lut */; };
+		5867B457BC9BB1F2D0053AC0 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41CDD2DAC823193E4807672B /* ContentView.swift */; };
+		5946F22E030F8392C4464162 /* gr_retro.lut in Resources */ = {isa = PBXBuildFile; fileRef = DF00BF4675695A560ACB8B05 /* gr_retro.lut */; };
 		5E29436E039C86901F676CE8 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41CDD2DAC823193E4807672B /* ContentView.swift */; };
+		6025643CD0645EAF667BE9D1 /* PixelLabWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 2E9112A7CE202821D77DD11D /* PixelLabWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		62EF16AC516A1AB17E4EF9AD /* Dial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E47163B6F60951272305628 /* Dial.swift */; };
 		66A7A898750CAD74B7E27F1D /* gr_vivid.lut in Resources */ = {isa = PBXBuildFile; fileRef = C640D8A2C763ED5BF8D46370 /* gr_vivid.lut */; };
+		70602B2025F079578694F8FF /* LivePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD238DF28C74B124FFEF7A6 /* LivePreview.swift */; };
+		80EE79641CE8EBDB907CEAC7 /* gr_vivid.lut in Resources */ = {isa = PBXBuildFile; fileRef = C640D8A2C763ED5BF8D46370 /* gr_vivid.lut */; };
+		81667DC5DE447F40438D244D /* PixelLabCapture.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = E8F3EF426D145DBBFD85CE65 /* PixelLabCapture.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		81BCF30FAFEA01C8135E308F /* gr_retro.lut in Resources */ = {isa = PBXBuildFile; fileRef = DF00BF4675695A560ACB8B05 /* gr_retro.lut */; };
 		826E5270098F71A05B86CEBC /* gr_monotone.lut in Resources */ = {isa = PBXBuildFile; fileRef = 82B9CBD522551C51F2553E4B /* gr_monotone.lut */; };
 		86A6C1DE2B4423E213F8E8CE /* gr_standard.lut in Resources */ = {isa = PBXBuildFile; fileRef = 6483DFE5451F898179F4D25D /* gr_standard.lut */; };
+		8E819FEB9DBF612F6B9EE7ED /* gr_soft-monotone.lut in Resources */ = {isa = PBXBuildFile; fileRef = 37C67E061FE90C7041CAA74B /* gr_soft-monotone.lut */; };
 		90A4764F76B7DC106DEF5F79 /* CameraEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 013C91A62698FF1C9880705B /* CameraEngine.swift */; };
+		945933AF47141BF3D762A10A /* gr_bleach-bypass.lut in Resources */ = {isa = PBXBuildFile; fileRef = 1C6A9CBF59E6251394F61E62 /* gr_bleach-bypass.lut */; };
 		9BF55C4EBFDEC58A7AAF8946 /* gr_cross-processing.lut in Resources */ = {isa = PBXBuildFile; fileRef = D58A1235617B4F87D6892682 /* gr_cross-processing.lut */; };
 		9D48448CCD5F822B7C3DA41C /* Kernels.metal in Sources */ = {isa = PBXBuildFile; fileRef = 890B80B272E288C546A0F5A7 /* Kernels.metal */; };
 		A2978CC751F5B7C345FBB658 /* ImagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 541839E049EFD7A76EADC1AC /* ImagingTests.swift */; };
+		A795FF43A539C8407C08E9D2 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7ACF2A4E85AAC9164F86F0E /* Model.swift */; };
+		AB737DEC3A90D55C5F12DB2D /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7D6216B8EDB50A254FC7258 /* Library.swift */; };
+		B2FFB7CF7FB38EA15710E9CC /* PixelLabCaptureExtension.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D5C68F7FABD0E7D0573E81E /* PixelLabCaptureExtension.swift */; };
 		B47A305A79459EFE0F64AC6A /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7ACF2A4E85AAC9164F86F0E /* Model.swift */; };
+		C1075E40757F33D19C944266 /* Kernels.metal in Sources */ = {isa = PBXBuildFile; fileRef = 890B80B272E288C546A0F5A7 /* Kernels.metal */; };
 		C3B06CEC01770E792AD3E595 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7D6216B8EDB50A254FC7258 /* Library.swift */; };
 		CC632A3BA24AAA7E7768A879 /* gr_bleach-bypass.lut in Resources */ = {isa = PBXBuildFile; fileRef = 1C6A9CBF59E6251394F61E62 /* gr_bleach-bypass.lut */; };
 		CD7CFC2E4545029EC962CB14 /* gr_positive-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = 6C0489CC4269A5E13823B454 /* gr_positive-film.lut */; };
+		D03069AD5D4CF4D7EB73A695 /* gr_hdr-tone.lut in Resources */ = {isa = PBXBuildFile; fileRef = 586E95A7CCA3A2ED93C5E4C6 /* gr_hdr-tone.lut */; };
+		D32907AC3E8328E4D5EB8880 /* gr_hi-contrast-bw.lut in Resources */ = {isa = PBXBuildFile; fileRef = B42CD700F2645755A28E768A /* gr_hi-contrast-bw.lut */; };
 		DB93E8CA2CD275856A37C867 /* LICENSE-GRColorEngine.txt in Resources */ = {isa = PBXBuildFile; fileRef = DAD88DA5671E95C738C555CD /* LICENSE-GRColorEngine.txt */; };
+		DC47FEAE3D0A4116E80F6688 /* gr_standard.lut in Resources */ = {isa = PBXBuildFile; fileRef = 6483DFE5451F898179F4D25D /* gr_standard.lut */; };
+		DC4A2E78DD5FDA3D7DAEA177 /* CameraEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 013C91A62698FF1C9880705B /* CameraEngine.swift */; };
+		E03B473C7C192F17B8F7E2AF /* Stacker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A91197438AF7A23DEA2FF3DD /* Stacker.swift */; };
+		E66DC7F969E7754EA79D3A7B /* Looks.swift in Sources */ = {isa = PBXBuildFile; fileRef = F69B94233AA3E610ABD273E8 /* Looks.swift */; };
+		EBB6A030CD3AB03353C6332C /* OpenPixelLabIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */; };
 		EDFDC46BFC4424F3C613675D /* LivePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD238DF28C74B124FFEF7A6 /* LivePreview.swift */; };
+		EF913267DD494E5FCC49DE24 /* DialBench.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF886AD3395514AA632772D /* DialBench.swift */; };
 		F0D7A99E15B744940F194094 /* Dial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E47163B6F60951272305628 /* Dial.swift */; };
 		F16EBD818D05AFCF3A310C63 /* Developer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D472F14BB193955C1DFF447C /* Developer.swift */; };
 		F73B459D5BABFF29D7C90405 /* gr_hard-monotone.lut in Resources */ = {isa = PBXBuildFile; fileRef = A6DD8E95CED4F155233B2241 /* gr_hard-monotone.lut */; };
+		FFD167178334076926A412C3 /* OpenPixelLabIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		01B86BBF843D9562B08809BD /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EF414D19A155E1D0A667A90F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EEC9EC785AE395180367B1FD;
+			remoteInfo = PixelLabCapture;
+		};
 		279118283E0EA06CDF226B92 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = EF414D19A155E1D0A667A90F /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = 4604A55DE239B7EC2729459F;
 			remoteInfo = PixelLab;
+		};
+		9D81D3A186F8665780BC31EC /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EF414D19A155E1D0A667A90F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 549442E12ED85C93A5469AF2;
+			remoteInfo = PixelLabWidgets;
 		};
 		CCAB5D02074F5E242B3E9CC4 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -55,11 +101,38 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		B876CB9F004205AF0D28AAE8 /* Embed ExtensionKit Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				81667DC5DE447F40438D244D /* PixelLabCapture.appex in Embed ExtensionKit Extensions */,
+			);
+			name = "Embed ExtensionKit Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D69E4331D6C612AFB20D6953 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				6025643CD0645EAF667BE9D1 /* PixelLabWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		013C91A62698FF1C9880705B /* CameraEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraEngine.swift; sourceTree = "<group>"; };
 		0E47163B6F60951272305628 /* Dial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dial.swift; sourceTree = "<group>"; };
+		1B70106C54090AE6EA947648 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		1C6A9CBF59E6251394F61E62 /* gr_bleach-bypass.lut */ = {isa = PBXFileReference; path = "gr_bleach-bypass.lut"; sourceTree = "<group>"; };
 		2DD238DF28C74B124FFEF7A6 /* LivePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePreview.swift; sourceTree = "<group>"; };
+		2E9112A7CE202821D77DD11D /* PixelLabWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = PixelLabWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		3065E844DA35822A9AD55645 /* demo.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = demo.jpg; sourceTree = "<group>"; };
 		37C67E061FE90C7041CAA74B /* gr_soft-monotone.lut */ = {isa = PBXFileReference; path = "gr_soft-monotone.lut"; sourceTree = "<group>"; };
 		41CDD2DAC823193E4807672B /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -68,21 +141,26 @@
 		6483DFE5451F898179F4D25D /* gr_standard.lut */ = {isa = PBXFileReference; path = gr_standard.lut; sourceTree = "<group>"; };
 		6C0489CC4269A5E13823B454 /* gr_positive-film.lut */ = {isa = PBXFileReference; path = "gr_positive-film.lut"; sourceTree = "<group>"; };
 		6C0640BE2C74D800EB66B32E /* PixelLabTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PixelLabTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		6D5C68F7FABD0E7D0573E81E /* PixelLabCaptureExtension.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelLabCaptureExtension.swift; sourceTree = "<group>"; };
 		7059C4C1E5186A8B32DE1993 /* gr_manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = gr_manifest.json; sourceTree = "<group>"; };
 		75491FFC07387C50A643F086 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		82B9CBD522551C51F2553E4B /* gr_monotone.lut */ = {isa = PBXFileReference; path = gr_monotone.lut; sourceTree = "<group>"; };
 		890B80B272E288C546A0F5A7 /* Kernels.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Kernels.metal; sourceTree = "<group>"; };
 		A6DD8E95CED4F155233B2241 /* gr_hard-monotone.lut */ = {isa = PBXFileReference; path = "gr_hard-monotone.lut"; sourceTree = "<group>"; };
 		A91197438AF7A23DEA2FF3DD /* Stacker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Stacker.swift; sourceTree = "<group>"; };
+		AF63043CD967A8C2937D796F /* PixelLabWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelLabWidgets.swift; sourceTree = "<group>"; };
 		B42CD700F2645755A28E768A /* gr_hi-contrast-bw.lut */ = {isa = PBXFileReference; path = "gr_hi-contrast-bw.lut"; sourceTree = "<group>"; };
+		B79D4A19A06958FD6830B7E9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		B7ACF2A4E85AAC9164F86F0E /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
 		C5353FB1C2F48AF6EB88EAD5 /* PixelLab.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PixelLab.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C640D8A2C763ED5BF8D46370 /* gr_vivid.lut */ = {isa = PBXFileReference; path = gr_vivid.lut; sourceTree = "<group>"; };
 		C7D6216B8EDB50A254FC7258 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
+		CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenPixelLabIntent.swift; sourceTree = "<group>"; };
 		D472F14BB193955C1DFF447C /* Developer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Developer.swift; sourceTree = "<group>"; };
 		D58A1235617B4F87D6892682 /* gr_cross-processing.lut */ = {isa = PBXFileReference; path = "gr_cross-processing.lut"; sourceTree = "<group>"; };
 		DAD88DA5671E95C738C555CD /* LICENSE-GRColorEngine.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE-GRColorEngine.txt"; sourceTree = "<group>"; };
 		DF00BF4675695A560ACB8B05 /* gr_retro.lut */ = {isa = PBXFileReference; path = gr_retro.lut; sourceTree = "<group>"; };
+		E8F3EF426D145DBBFD85CE65 /* PixelLabCapture.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; includeInIndex = 0; path = PixelLabCapture.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		E972E53091C993D358DEFE04 /* gr_negative-film.lut */ = {isa = PBXFileReference; path = "gr_negative-film.lut"; sourceTree = "<group>"; };
 		ECDBD2B68A0DADAF66FAE079 /* DialTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DialTests.swift; sourceTree = "<group>"; };
 		ECF886AD3395514AA632772D /* DialBench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DialBench.swift; sourceTree = "<group>"; };
@@ -112,12 +190,24 @@
 			path = PixelLabCam;
 			sourceTree = "<group>";
 		};
+		14705D8590426024EE610A24 /* PixelLabWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				B79D4A19A06958FD6830B7E9 /* Info.plist */,
+				CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */,
+				AF63043CD967A8C2937D796F /* PixelLabWidgets.swift */,
+			);
+			path = PixelLabWidgets;
+			sourceTree = "<group>";
+		};
 		1EB9CFE8D1374296DFFD3550 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				C5353FB1C2F48AF6EB88EAD5 /* PixelLab.app */,
+				E8F3EF426D145DBBFD85CE65 /* PixelLabCapture.appex */,
 				6C0640BE2C74D800EB66B32E /* PixelLabTests.xctest */,
 				F94F5313DC765CE5CA005836 /* PixelLabUITests.xctest */,
+				2E9112A7CE202821D77DD11D /* PixelLabWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -143,6 +233,15 @@
 			path = GR;
 			sourceTree = "<group>";
 		};
+		5F690C9053FB23E48009FCFD /* PixelLabCapture */ = {
+			isa = PBXGroup;
+			children = (
+				1B70106C54090AE6EA947648 /* Info.plist */,
+				6D5C68F7FABD0E7D0573E81E /* PixelLabCaptureExtension.swift */,
+			);
+			path = PixelLabCapture;
+			sourceTree = "<group>";
+		};
 		6E9AE6329E77A129CB0B457D /* UITests */ = {
 			isa = PBXGroup;
 			children = (
@@ -163,6 +262,8 @@
 			isa = PBXGroup;
 			children = (
 				10D58682466233697395E24A /* PixelLabCam */,
+				5F690C9053FB23E48009FCFD /* PixelLabCapture */,
+				14705D8590426024EE610A24 /* PixelLabWidgets */,
 				90101E5CD437A1798D779D33 /* Tests */,
 				6E9AE6329E77A129CB0B457D /* UITests */,
 				1EB9CFE8D1374296DFFD3550 /* Products */,
@@ -178,10 +279,14 @@
 			buildPhases = (
 				CDA3FA263AC75F64C6510EB4 /* Sources */,
 				E58D79A41D89ECE4CA7CA692 /* Resources */,
+				D69E4331D6C612AFB20D6953 /* Embed Foundation Extensions */,
+				B876CB9F004205AF0D28AAE8 /* Embed ExtensionKit Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				C8D906C989EFE17AFD1F2149 /* PBXTargetDependency */,
+				64718E19D6B3E931D3B88764 /* PBXTargetDependency */,
 			);
 			name = PixelLab;
 			packageProductDependencies = (
@@ -189,6 +294,23 @@
 			productName = PixelLab;
 			productReference = C5353FB1C2F48AF6EB88EAD5 /* PixelLab.app */;
 			productType = "com.apple.product-type.application";
+		};
+		549442E12ED85C93A5469AF2 /* PixelLabWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 07659D3D31875D6824B129BF /* Build configuration list for PBXNativeTarget "PixelLabWidgets" */;
+			buildPhases = (
+				5CE89DC4919E8123427E18E5 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PixelLabWidgets;
+			packageProductDependencies = (
+			);
+			productName = PixelLabWidgets;
+			productReference = 2E9112A7CE202821D77DD11D /* PixelLabWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		95926A26679FCB1569DAF4E4 /* PixelLabTests */ = {
 			isa = PBXNativeTarget;
@@ -226,6 +348,24 @@
 			productReference = F94F5313DC765CE5CA005836 /* PixelLabUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		EEC9EC785AE395180367B1FD /* PixelLabCapture */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 065A605164E18E0E81AA85E5 /* Build configuration list for PBXNativeTarget "PixelLabCapture" */;
+			buildPhases = (
+				D5E076095AE12056091A13FF /* Sources */,
+				7490361E0FA8B7C46095F425 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PixelLabCapture;
+			packageProductDependencies = (
+			);
+			productName = PixelLabCapture;
+			productReference = E8F3EF426D145DBBFD85CE65 /* PixelLabCapture.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -238,12 +378,18 @@
 					4604A55DE239B7EC2729459F = {
 						DevelopmentTeam = ZF32KG88JP;
 					};
+					549442E12ED85C93A5469AF2 = {
+						DevelopmentTeam = ZF32KG88JP;
+					};
 					95926A26679FCB1569DAF4E4 = {
 						DevelopmentTeam = ZF32KG88JP;
 					};
 					DDF8DFA8D053C95EBB5B8E24 = {
 						DevelopmentTeam = ZF32KG88JP;
 						TestTargetID = 4604A55DE239B7EC2729459F;
+					};
+					EEC9EC785AE395180367B1FD = {
+						DevelopmentTeam = ZF32KG88JP;
 					};
 				};
 			};
@@ -262,6 +408,8 @@
 			projectRoot = "";
 			targets = (
 				4604A55DE239B7EC2729459F /* PixelLab */,
+				549442E12ED85C93A5469AF2 /* PixelLabWidgets */,
+				EEC9EC785AE395180367B1FD /* PixelLabCapture */,
 				95926A26679FCB1569DAF4E4 /* PixelLabTests */,
 				DDF8DFA8D053C95EBB5B8E24 /* PixelLabUITests */,
 			);
@@ -269,6 +417,27 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		7490361E0FA8B7C46095F425 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2BB4F22ACB6508C11C6FFD88 /* LICENSE-GRColorEngine.txt in Resources */,
+				945933AF47141BF3D762A10A /* gr_bleach-bypass.lut in Resources */,
+				37D475640CFAE16E6D7E2ECF /* gr_cross-processing.lut in Resources */,
+				3B4BD8685713327B7B9AE507 /* gr_hard-monotone.lut in Resources */,
+				D03069AD5D4CF4D7EB73A695 /* gr_hdr-tone.lut in Resources */,
+				D32907AC3E8328E4D5EB8880 /* gr_hi-contrast-bw.lut in Resources */,
+				162A2D783E15CA8F48AC086F /* gr_manifest.json in Resources */,
+				490DC6C5DBDCE880F81CF335 /* gr_monotone.lut in Resources */,
+				0A35962C4C7E4E089430F160 /* gr_negative-film.lut in Resources */,
+				1EE093B179F9294502ABBBED /* gr_positive-film.lut in Resources */,
+				5946F22E030F8392C4464162 /* gr_retro.lut in Resources */,
+				8E819FEB9DBF612F6B9EE7ED /* gr_soft-monotone.lut in Resources */,
+				DC47FEAE3D0A4116E80F6688 /* gr_standard.lut in Resources */,
+				80EE79641CE8EBDB907CEAC7 /* gr_vivid.lut in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		E58D79A41D89ECE4CA7CA692 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -303,6 +472,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5CE89DC4919E8123427E18E5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FFD167178334076926A412C3 /* OpenPixelLabIntent.swift in Sources */,
+				4D114196E7E0A8C9A4AE0FC6 /* PixelLabWidgets.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		9E19E703E2175310E68E6E19 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -325,17 +503,48 @@
 				EDFDC46BFC4424F3C613675D /* LivePreview.swift in Sources */,
 				2C108FF650A8EDEB824BFAB1 /* Looks.swift in Sources */,
 				B47A305A79459EFE0F64AC6A /* Model.swift in Sources */,
+				24BD2D37E2ECB787BC7CFB92 /* OpenPixelLabIntent.swift in Sources */,
 				2F970DF50A8AB15B89458FEE /* Stacker.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D5E076095AE12056091A13FF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DC4A2E78DD5FDA3D7DAEA177 /* CameraEngine.swift in Sources */,
+				5867B457BC9BB1F2D0053AC0 /* ContentView.swift in Sources */,
+				4161ECC01F88995DC3D1090D /* Developer.swift in Sources */,
+				62EF16AC516A1AB17E4EF9AD /* Dial.swift in Sources */,
+				EF913267DD494E5FCC49DE24 /* DialBench.swift in Sources */,
+				C1075E40757F33D19C944266 /* Kernels.metal in Sources */,
+				AB737DEC3A90D55C5F12DB2D /* Library.swift in Sources */,
+				70602B2025F079578694F8FF /* LivePreview.swift in Sources */,
+				E66DC7F969E7754EA79D3A7B /* Looks.swift in Sources */,
+				A795FF43A539C8407C08E9D2 /* Model.swift in Sources */,
+				EBB6A030CD3AB03353C6332C /* OpenPixelLabIntent.swift in Sources */,
+				B2FFB7CF7FB38EA15710E9CC /* PixelLabCaptureExtension.swift in Sources */,
+				E03B473C7C192F17B8F7E2AF /* Stacker.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		64718E19D6B3E931D3B88764 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = EEC9EC785AE395180367B1FD /* PixelLabCapture */;
+			targetProxy = 01B86BBF843D9562B08809BD /* PBXContainerItemProxy */;
+		};
 		7554557BBDF1301A0AEA2804 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 4604A55DE239B7EC2729459F /* PixelLab */;
 			targetProxy = CCAB5D02074F5E242B3E9CC4 /* PBXContainerItemProxy */;
+		};
+		C8D906C989EFE17AFD1F2149 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 549442E12ED85C93A5469AF2 /* PixelLabWidgets */;
+			targetProxy = 9D81D3A186F8665780BC31EC /* PBXContainerItemProxy */;
 		};
 		E094A1EA6AC1FAF3550E0E82 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -357,6 +566,7 @@
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "PixelLab 需要使用相机拍摄照片";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "PixelLab 需要把照片存入相册";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "PixelLab 需要访问相册以保存照片";
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
@@ -388,6 +598,7 @@
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "PixelLab 需要使用相机拍摄照片";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "PixelLab 需要把照片存入相册";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "PixelLab 需要访问相册以保存照片";
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
@@ -406,6 +617,29 @@
 				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
+		};
+		5252927B8D8D3442E09882D8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = ZF32KG88JP;
+				INFOPLIST_FILE = PixelLabCapture/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.7;
+				MTLLINKER_FLAGS = "-cikernel";
+				MTL_COMPILER_FLAGS = "-fcikernel";
+				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.capture;
+				PRODUCT_NAME = PixelLabCapture;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) APP_EXTENSION";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
 		};
 		574EBC463C2C8DC1C27C69D7 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -463,6 +697,27 @@
 			};
 			name = Release;
 		};
+		8B2609E8BC37E5CEF00B0BC9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = ZF32KG88JP;
+				INFOPLIST_FILE = PixelLabWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.7;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.widgets;
+				PRODUCT_NAME = PixelLabWidgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 		8C83F126DDE61D30D0CC13ED /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -500,6 +755,29 @@
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PixelLab.app/PixelLab";
 			};
 			name = Debug;
+		};
+		A8C5CFF0A6CBEA7812F38AEB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = ZF32KG88JP;
+				INFOPLIST_FILE = PixelLabCapture/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.7;
+				MTLLINKER_FLAGS = "-cikernel";
+				MTL_COMPILER_FLAGS = "-fcikernel";
+				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.capture;
+				PRODUCT_NAME = PixelLabCapture;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) APP_EXTENSION";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
 		};
 		AFF7698AB59173CBAF13BAF4 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -602,9 +880,48 @@
 			};
 			name = Debug;
 		};
+		FDE00A5004A77FB2AC87FB0E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = ZF32KG88JP;
+				INFOPLIST_FILE = PixelLabWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.7;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.widgets;
+				PRODUCT_NAME = PixelLabWidgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		065A605164E18E0E81AA85E5 /* Build configuration list for PBXNativeTarget "PixelLabCapture" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5252927B8D8D3442E09882D8 /* Debug */,
+				A8C5CFF0A6CBEA7812F38AEB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		07659D3D31875D6824B129BF /* Build configuration list for PBXNativeTarget "PixelLabWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FDE00A5004A77FB2AC87FB0E /* Debug */,
+				8B2609E8BC37E5CEF00B0BC9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		112B2F7AFD6519FD55CC88BE /* Build configuration list for PBXNativeTarget "PixelLabTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

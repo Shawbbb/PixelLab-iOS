@@ -13,6 +13,12 @@ targets:
       - path: PixelLabCam/AppIcon.icon
         type: file
         buildPhase: resources
+      - path: PixelLabWidgets/OpenPixelLabIntent.swift
+    dependencies:
+      - target: PixelLabWidgets
+        embed: true
+      - target: PixelLabCapture
+        embed: true
     settings:
       base:
         PRODUCT_NAME: PixelLab
@@ -26,12 +32,68 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: PixelLab
         INFOPLIST_KEY_NSCameraUsageDescription: "PixelLab 需要使用相机拍摄照片"
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "PixelLab 需要把照片存入相册"
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "PixelLab 需要访问相册以保存照片"
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UIStatusBarHidden: YES
         TARGETED_DEVICE_FAMILY: "1"
+        MTL_COMPILER_FLAGS: "-fcikernel"
+        MTLLINKER_FLAGS: "-cikernel"
+  PixelLabWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PixelLabWidgets
+    info:
+      path: PixelLabWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: PixelLab
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: PixelLabWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.shaw.pixellab.widgets
+        DEVELOPMENT_TEAM: ZF32KG88JP
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.7"
+        CURRENT_PROJECT_VERSION: "8"
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+  PixelLabCapture:
+    type: extensionkit-extension
+    platform: iOS
+    sources:
+      - path: PixelLabCapture
+      - path: PixelLabCam
+        excludes: ["AppIcon.icon/**", "demo.jpg"]
+      - path: PixelLabWidgets/OpenPixelLabIntent.swift
+    info:
+      path: PixelLabCapture/Info.plist
+      properties:
+        CFBundleDisplayName: PixelLab
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSCameraUsageDescription: "PixelLab 需要使用相机拍摄照片"
+        NSPhotoLibraryAddUsageDescription: "PixelLab 需要把照片存入相册"
+        NSPhotoLibraryUsageDescription: "PixelLab 需要访问相册以保存照片"
+        EXAppExtensionAttributes:
+          EXExtensionPointIdentifier: com.apple.securecapture
+    settings:
+      base:
+        PRODUCT_NAME: PixelLabCapture
+        PRODUCT_BUNDLE_IDENTIFIER: com.shaw.pixellab.capture
+        DEVELOPMENT_TEAM: ZF32KG88JP
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.7"
+        CURRENT_PROJECT_VERSION: "8"
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) APP_EXTENSION"
         MTL_COMPILER_FLAGS: "-fcikernel"
         MTLLINKER_FLAGS: "-cikernel"
   PixelLabTests:

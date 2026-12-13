@@ -1,12 +1,15 @@
 import AVFoundation
+import LockedCameraCapture
 import SwiftUI
 
+#if !APP_EXTENSION
 @main
 struct PixelLabApp: App {
     var body: some Scene {
         WindowGroup { CameraScreen().preferredColorScheme(.dark).statusBarHidden() }
     }
 }
+#endif
 
 /// Parameters on the dial. Capture-time ones talk to the camera; develop-time ones are applied
 /// to RAW after capture (and are hidden when the system ISP produces the image).
@@ -26,6 +29,8 @@ enum Param: String, CaseIterable, Identifiable {
 }
 
 struct CameraScreen: View {
+    var lockedContentURL: URL? = nil
+    var onOpenFullApp: (() -> Void)? = nil
     @StateObject private var cam = CameraEngine()
     @State private var preview = LivePreview()
     @State private var dev = DevelopSettings()
@@ -37,6 +42,8 @@ struct CameraScreen: View {
     @AppStorage("stackMode") private var savedStack = StackMode.auto
     @AppStorage("mirrorFront") private var savedMirrorFront = true
     @AppStorage("scopeWaveform") private var showWaveform = false
+    @AppStorage("hapticsEnabled") private var hapticsEnabled = true
+    @AppStorage("cameraControlSliders") private var cameraControlSliders = true
     @State private var param: Param? = nil
     @State private var bins: [Float] = []
     @State private var wave: [Float] = []
@@ -45,13 +52,19 @@ struct CameraScreen: View {
     @State private var gallery = false
     @Environment(\.scenePhase) private var phase
     @State private var sheet = false
-    private enum ViewfinderDragAxis { case ev, wb }
 
     @State private var focusPoint: CGPoint?
     @State private var focusHideTask: Task<Void, Never>?
     @State private var dragAxis: ViewfinderDragAxis?
     @State private var dragStartEV: Float = 0
     @State private var dragStartKelvin: Float = 5000
+    @State private var evFromDial = false
+    @State private var wbFromDial = false
+    @State private var wbLocked = false
+    @State private var flipTurns = 0
+    @State private var cellDragParam: Param?
+    @State private var cellDragStartTick = 0
+    @State private var dialBridge = DialBridge()
     @State private var gestureHUD: String?
     @State private var hudHideTask: Task<Void, Never>?
     @State private var pinchApplied = false
@@ -63,22 +76,48 @@ struct CameraScreen: View {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
                 topBar.padding(.horizontal, 16).frame(height: 46)
+                    .opacity(cam.controlsFullscreen ? 0 : 1)
                 Spacer(minLength: 0)
                 viewfinder
                 Spacer(minLength: 0)
                 bottom
+                    .opacity(cam.controlsFullscreen ? 0 : 1)
             }
+            .animation(.easeInOut(duration: 0.2), value: cam.controlsFullscreen)
         }
         .disabled(cam.busy)
         .sheet(isPresented: $gallery) { PhotoLibrary() }
         .sheet(isPresented: $styles) {
             LookPicker(preview: preview, selection: $dev.look).presentationDetents([.medium, .large])
         }
-        .onChange(of: phase, initial: true) { _, v in UIApplication.shared.isIdleTimerDisabled = v == .active && !gallery }
-        .onChange(of: gallery) { _, open in UIApplication.shared.isIdleTimerDisabled = !open && phase == .active }
+        .onChange(of: phase, initial: true) { _, v in
+            #if !APP_EXTENSION
+            UIApplication.shared.isIdleTimerDisabled = v == .active && !gallery
+            if v == .active { Task { await importLockedCaptures() } }
+            #endif
+        }
+        .onChange(of: gallery) { _, open in
+            #if !APP_EXTENSION
+            UIApplication.shared.isIdleTimerDisabled = !open && phase == .active
+            #endif
+        }
         .sheet(isPresented: $sheet) { SettingsSheet(cam: cam, dev: $dev).presentationDetents([.medium, .large]) }
         .task {
             guard !cam.started else { return }
+            if let lockedContentURL {
+                Developer.outputDirectory = lockedContentURL
+                if let ctx = try? await OpenPixelLabIntent.appContext {
+                    savedHDR = ctx.hdr
+                    savedDNG = ctx.saveDNG
+                    savedKeepApple = ctx.keepApplePhoto
+                    savedToPhotos = ctx.saveToPhotos
+                    if let q = HEIFQuality(rawValue: ctx.heifQuality) { savedQuality = q }
+                    if let st = StackMode(rawValue: ctx.stackMode) { savedStack = st }
+                    savedMirrorFront = ctx.mirrorFront
+                    hapticsEnabled = ctx.hapticsEnabled
+                    cameraControlSliders = ctx.cameraControlSliders
+                }
+            }
             dev.heifQuality = savedQuality
             dev.hdr = savedHDR
             dev.saveDNG = savedDNG
@@ -86,22 +125,30 @@ struct CameraScreen: View {
             dev.saveToPhotos = savedToPhotos
             cam.stack = savedStack
             cam.mirrorFront = savedMirrorFront
+            cam.cameraControlSliders = cameraControlSliders
             cam.onDeviceChange = { [preview] d in preview.updateConnection(device: d) }
+            cam.onLookChange = { look in dev.look = look }
             if !cam.session.outputs.contains(preview.output) { preview.attach(to: cam.session) }
             preview.onScope = { v, histogram, waveform in
                 Task { @MainActor in
-                    cam.liveClip = v
-                    bins = histogram
-                    wave = waveform
+                    if abs(cam.liveClip - v) > 0.0005 { cam.liveClip = v }
+                    if !histogram.isEmpty {
+                        bins = histogram
+                        wave = waveform
+                    }
                 }
             }
             // Warm every GR cube and its Core Image kernel off the main thread.
             Task.detached(priority: .utility) { [preview] in preview.warm(GRLooks.shared.entries.map { .gr($0.id) }) }
+            #if !APP_EXTENSION
+            await importLockedCaptures()
+            pushAppContext()
             // Load the latest saved photo thumbnail for the gallery button on launch.
             Task.detached(priority: .utility) {
                 let thumb = Shot.list().first?.image(160)
                 await MainActor.run { if cam.lastThumb == nil { cam.lastThumb = thumb } }
             }
+            #endif
             await cam.start()
             if cam.demo { loadDemo() }
             #if DEBUG
@@ -110,15 +157,18 @@ struct CameraScreen: View {
             updatePreview()
             cam.develop = dev
         }
-        .onChange(of: dev.outputQuality) { _, value in savedQuality = value }
-        .onChange(of: dev.hdr) { _, value in savedHDR = value }
-        .onChange(of: dev.saveDNG) { _, value in savedDNG = value }
-        .onChange(of: dev.keepApplePhoto) { _, value in savedKeepApple = value }
-        .onChange(of: dev.saveToPhotos) { _, value in savedToPhotos = value }
-        .onChange(of: cam.stack) { _, value in savedStack = value }
-        .onChange(of: cam.mirrorFront) { _, value in savedMirrorFront = value }
-        .onChange(of: dev) { _, v in cam.develop = v; updatePreview() }
+        .onChange(of: dev.outputQuality) { _, value in savedQuality = value; pushAppContext() }
+        .onChange(of: dev.hdr) { _, value in savedHDR = value; pushAppContext() }
+        .onChange(of: dev.saveDNG) { _, value in savedDNG = value; pushAppContext() }
+        .onChange(of: dev.keepApplePhoto) { _, value in savedKeepApple = value; pushAppContext() }
+        .onChange(of: dev.saveToPhotos) { _, value in savedToPhotos = value; pushAppContext() }
+        .onChange(of: cam.stack) { _, value in savedStack = value; pushAppContext() }
+        .onChange(of: cam.mirrorFront) { _, value in savedMirrorFront = value; pushAppContext() }
+        .onChange(of: hapticsEnabled) { _, value in cam.applyHaptics(value); pushAppContext() }
+        .onChange(of: cameraControlSliders) { _, value in cam.cameraControlSliders = value; pushAppContext() }
+        .onChange(of: dev) { _, v in cam.develop = v; cam.syncLookControl(v.look); updatePreview() }
         .onChange(of: cam.lens) { _, _ in updatePreview() }
+        .onChange(of: param) { _, p in preview.setScopeVisible(p == nil) }
         .onChange(of: cam.toast) { _, v in
             guard v != nil else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { if cam.toast == v { cam.toast = nil } }
@@ -140,6 +190,48 @@ struct CameraScreen: View {
         preview.update(dev, pipeline: cam.pipeline, lens: cam.lens)
     }
 
+    private func pushAppContext() {
+        #if !APP_EXTENSION
+        let ctx = OpenPixelLabIntent.AppContext(
+            hdr: dev.hdr,
+            saveDNG: dev.saveDNG,
+            keepApplePhoto: dev.keepApplePhoto,
+            saveToPhotos: dev.saveToPhotos,
+            heifQuality: dev.outputQuality.rawValue,
+            stackMode: cam.stack.rawValue,
+            mirrorFront: cam.mirrorFront,
+            hapticsEnabled: hapticsEnabled,
+            cameraControlSliders: cameraControlSliders
+        )
+        Task { try? await OpenPixelLabIntent.updateAppContext(ctx) }
+        #endif
+    }
+
+    #if !APP_EXTENSION
+    private func importLockedCaptures() async {
+        let mgr = LockedCameraCaptureManager.shared
+        let urls = mgr.sessionContentURLs
+        guard !urls.isEmpty else { return }
+        let fm = FileManager.default
+        let dstDir = Developer.docs
+        var imported = false
+        for dir in urls {
+            if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for src in files {
+                    let dst = dstDir.appendingPathComponent(src.lastPathComponent)
+                    if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
+                    if (try? fm.moveItem(at: src, to: dst)) != nil { imported = true }
+                }
+            }
+            try? await mgr.invalidateSessionContent(at: dir)
+        }
+        if imported {
+            let thumb = await Task.detached(priority: .utility) { Shot.list().first?.image(160) }.value
+            if let thumb { cam.lastThumb = thumb }
+        }
+    }
+    #endif
+
     private func loadDemo() {
         if let u = Bundle.main.url(forResource: "demo", withExtension: "jpg"), let i = CIImage(contentsOf: u) { preview.feedDemo(i) }
         let env = ProcessInfo.processInfo.environment
@@ -148,6 +240,14 @@ struct CameraScreen: View {
         if let p = env["PL_DEMO_PARAM"], let pp = Param(rawValue: p) { param = pp; editing = pp.isDevelop }
         if env["PL_DEMO_SYSTEM"] != nil { cam.pipeline = .system; dev.hdr = false }
         if let l = env["PL_DEMO_LOOK"] { dev.look = .gr(l) }
+        // Focus box with an exposure / white-balance slider showing, for screenshots.
+        if let f = env["PL_DEMO_FOCUS"] {
+            focusPoint = CGPoint(x: 150, y: 250)
+            if f == "ev" { cam.ev = 0.7; evFromDial = false; dragAxis = .ev }
+            if f == "wb" { cam.kelvin = 6200; dragAxis = .wb }
+            if f == "idle" { cam.ev = 0.3 }
+            focusHideTask?.cancel()
+        }
         if env["PL_DEMO_BENCH"] != nil {
             if param == nil { param = .iso }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { DialBench.shared.run() }
@@ -218,30 +318,40 @@ struct CameraScreen: View {
         }
     }
 
+    private func triggerCapture() {
+        guard !cam.busy else { return }
+        withAnimation(.easeOut(duration: 0.06)) { blink = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { withAnimation { blink = false } }
+        cam.develop = dev
+        cam.capture()
+    }
+
     private var viewfinder: some View {
-        PreviewSurface(preview: preview) { p, size in
-            focusPoint = p
-            cam.focus(at: devicePoint(p, in: size))
-            scheduleFocusDismiss(delay: 3.0)
-        }
+        PreviewSurface(
+            preview: preview,
+            captureEnabled: !gallery && !sheet && !styles,
+            onTap: { p, size in
+                focusPoint = p
+                if !evFromDial && abs(cam.ev) > 0.001 { cam.ev = 0 }
+                if !wbFromDial && !wbLocked && cam.kelvin != nil { cam.kelvin = nil }
+                cam.focus(at: devicePoint(p, in: size))
+                scheduleFocusDismiss(delay: 3.0)
+            },
+            onCapture: { triggerCapture() }
+        )
         .aspectRatio(cam.viewfinderAspect, contentMode: .fit)
         .overlay { if blink { Color.black } }
         .overlay(alignment: .topLeading) {
             if let p = focusPoint {
-                ZStack {
-                    Rectangle().stroke(.yellow, lineWidth: 1.25).frame(width: 64, height: 64)
-                    Image(systemName: "sun.max.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(dragAxis == .ev ? .yellow : .yellow.opacity(0.7))
-                        .offset(x: 42, y: 0)
-                    Text("WB")
-                        .font(.system(size: 8, weight: .bold, design: .rounded))
-                        .foregroundStyle(dragAxis == .wb ? .yellow : .yellow.opacity(0.7))
-                        .offset(x: 0, y: 40)
-                }
+                FocusReticle(
+                    ev: cam.ev, evRange: cam.evRange,
+                    kelvin: cam.kelvin ?? cam.liveKelvin, kelvinManual: cam.kelvin != nil, wbLocked: wbLocked,
+                    active: dragAxis
+                )
                 .rotationEffect(.degrees(cam.uiRotation))
                 .position(p)
                 .allowsHitTesting(false)
+                .transition(.scale(scale: 1.25).combined(with: .opacity))
             }
         }
         .overlay(alignment: .top) {
@@ -267,8 +377,15 @@ struct CameraScreen: View {
                 .onChanged { v in
                     guard focusPoint != nil else { return }
                     focusHideTask?.cancel()
+                    // Rotate screen drag into the user's current gravity-aligned axes.
+                    let rad = cam.uiRotation * .pi / 180
+                    let c = cos(rad), s = sin(rad)
+                    let dx = Double(v.translation.width), dy = Double(v.translation.height)
+                    let localRight = dx * c + dy * s
+                    let localUp = dx * s - dy * c
+
                     if dragAxis == nil {
-                        if abs(v.translation.height) >= abs(v.translation.width) {
+                        if abs(localUp) >= abs(localRight) {
                             dragAxis = .ev
                             dragStartEV = cam.ev
                         } else {
@@ -278,12 +395,12 @@ struct CameraScreen: View {
                     }
                     switch dragAxis {
                     case .ev:
-                        let delta = Float(-v.translation.height) / 110
+                        let delta = Float(localUp) / 110
                         let next = ((dragStartEV + delta).clamped(to: cam.evRange) * 10).rounded() / 10
                         if abs(next - cam.ev) >= 0.05 { cam.ev = next }
                         showHUD(String(format: "EV %+.1f", cam.ev))
                     case .wb:
-                        let delta = Float(v.translation.width) * 10
+                        let delta = Float(localRight) * 10
                         let next = (((dragStartKelvin + delta) / 100).rounded() * 100).clamped(to: 2500...10000)
                         if cam.kelvin != next { cam.kelvin = next }
                         showHUD("WB \(Int(next))K")
@@ -304,11 +421,11 @@ struct CameraScreen: View {
                     guard !cam.lens.isFront, !pinchApplied else { return }
                     if v.magnification > 1.22 && cam.lens != .back2x {
                         pinchApplied = true
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        PLHaptics.impact(.light)
                         cam.select(.back2x)
                     } else if v.magnification < 0.82 && cam.lens != .back1x {
                         pinchApplied = true
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        PLHaptics.impact(.light)
                         cam.select(.back1x)
                     }
                 }
@@ -347,14 +464,14 @@ struct CameraScreen: View {
                         let target: FrontFrame = goRight ? .landscape : .portrait
                         if cam.frontFrame != target {
                             zoomSwiped = true
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            PLHaptics.impact(.light)
                             cam.toggleFrontFrame()
                         }
                     } else {
                         let target: Lens = goRight ? .back2x : .back1x
                         if cam.lens != target {
                             zoomSwiped = true
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            PLHaptics.impact(.light)
                             cam.select(target)
                         }
                     }
@@ -386,7 +503,7 @@ struct CameraScreen: View {
                     DragGesture(minimumDistance: 24)
                         .onEnded { v in
                             if v.translation.height < -32 && abs(v.translation.height) > abs(v.translation.width) * 1.3 {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                PLHaptics.impact(.light)
                                 sheet = true
                             }
                         }
@@ -407,13 +524,37 @@ struct CameraScreen: View {
                         Text("自动 · ISO " + paramValue(.iso) + " → " + String(Int((dev.noise(iso: cam.liveISO) * 100).rounded())))
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
+                    if p == .wb {
+                        Button {
+                            PLHaptics.impact(.light)
+                            if wbLocked {
+                                wbLocked = false
+                                wbFromDial = false
+                                cam.kelvin = nil
+                            } else {
+                                let k = (((cam.kelvin ?? cam.liveKelvin) / 100).rounded() * 100).clamped(to: 2500...10000)
+                                cam.kelvin = k
+                                wbLocked = true
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: wbLocked ? "lock.fill" : "lock.open")
+                                Text(wbLocked ? "已锁" : "锁定")
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(wbLocked ? .black : .yellow)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(wbLocked ? Color.yellow : Color.yellow.opacity(0.16)))
+                        }
+                        .padding(.trailing, 6)
+                    }
                     Button(p.isDevelop ? "重置" : "自动") { setAuto(p) }
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(isManual(p) ? .yellow : .white.opacity(0.3))
                         .disabled(!isManual(p))
                 }
                 .padding(.horizontal, 22)
-                DialRuler(spec: spec(p), tick: tick(p), active: isManual(p)) { setTick(p, $0) }
+                DialRuler(spec: spec(p), tick: tick(p), active: isManual(p), bridgeKey: p.rawValue, bridge: dialBridge) { setTick(p, $0) }
                     .id(p)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("ruler")
@@ -473,7 +614,7 @@ struct CameraScreen: View {
                     .frame(height: 40)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        PLHaptics.impact(.light)
                         showWaveform.toggle()
                     }
                 }
@@ -511,22 +652,51 @@ struct CameraScreen: View {
 
     private func paramCell(_ p: Param) -> some View {
         let sel = param == p, manual = isManual(p)
-        return Button { param = sel ? nil : p } label: {
-            VStack(spacing: 3) {
-                Text(p.short).font(.system(size: 13, weight: .semibold))
-                Text(paramValue(p)).font(.system(size: 12, weight: .regular, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
-            }
-            .foregroundStyle(sel || manual ? .yellow : .white)
-            .opacity(sel || manual ? 1 : 0.8)
-            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-            .background { if sel { RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.1)) } }
+        return VStack(spacing: 3) {
+            Text(p.short).font(.system(size: 13, weight: .semibold))
+            Text(paramValue(p)).font(.system(size: 12, weight: .regular, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
         }
+        .foregroundStyle(sel || manual ? .yellow : .white)
+        .opacity(sel || manual ? 1 : 0.8)
+        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        .background { if sel { RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.1)) } }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .onTapGesture(count: 2) {
+            guard isManual(p) || (p == .wb && wbLocked) else { return }
+            PLHaptics.impact(.light)
+            setAuto(p)
+            showHUD("\(p.short) 已恢复自动", autoHide: true)
+        }
+        .onTapGesture(count: 1) {
+            param = sel ? nil : p
+        }
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { v in
+                    guard cellDragParam == p || abs(v.translation.width) >= abs(v.translation.height) * 0.8 else { return }
+                    if cellDragParam != p {
+                        cellDragParam = p
+                        cellDragStartTick = tick(p)
+                        if param != p { param = p }
+                    }
+                    dialBridge.dragChanged(key: p.rawValue, tx: v.translation.width, startTick: cellDragStartTick)
+                }
+                .onEnded { v in
+                    guard cellDragParam == p else { return }
+                    dialBridge.dragEnded(key: p.rawValue, velocity: v.velocity.width)
+                    cellDragParam = nil
+                }
+        )
     }
 
     private var shutterRow: some View {
         let styled = dev.look != .natural
         return HStack(spacing: 0) {
-            Button { gallery = true } label: {
+            Button {
+                if let onOpenFullApp { onOpenFullApp() }
+                else { gallery = true }
+            } label: {
                 if let t = cam.lastThumb { Image(uiImage: t).resizable().scaledToFill() }
                 else { Color.white.opacity(0.08).overlay(Image(systemName: "photo.on.rectangle").foregroundStyle(.white)) }
             }
@@ -538,23 +708,15 @@ struct CameraScreen: View {
             Spacer()
 
             Button { sheet = true } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(.white.opacity(0.12)))
+                RoundControl { Image(systemName: "gearshape") }
                     .rotationEffect(.degrees(cam.uiRotation))
             }
-            .foregroundStyle(.white)
+            .buttonStyle(PressScale())
             .accessibilityLabel("设置").accessibilityIdentifier("settings")
 
             Spacer()
 
-            Button {
-                withAnimation(.easeOut(duration: 0.06)) { blink = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { withAnimation { blink = false } }
-                cam.develop = dev
-                cam.capture()
-            } label: {
+            Button { triggerCapture() } label: {
                 ZStack {
                     Circle().stroke(.white, lineWidth: 3).frame(width: 72, height: 72)
                     Circle().fill(.white).frame(width: 60, height: 60)
@@ -566,25 +728,27 @@ struct CameraScreen: View {
             Spacer()
 
             Button { styles = true } label: {
-                Image(systemName: styled ? "cube.fill" : "cube")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(styled ? .yellow.opacity(0.2) : .white.opacity(0.12)))
-                    .overlay(Circle().stroke(styled ? .yellow.opacity(0.7) : .clear, lineWidth: 1))
+                RoundControl(accent: styled) { Image(systemName: styled ? "cube.fill" : "cube") }
                     .rotationEffect(.degrees(cam.uiRotation))
             }
-            .foregroundStyle(styled ? .yellow : .white)
+            .buttonStyle(PressScale())
             .accessibilityLabel(dev.look.label).accessibilityIdentifier("styles")
 
             Spacer()
 
-            Button { cam.flipCamera() } label: {
-                Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 17, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(.white.opacity(0.12)))
-                    .rotationEffect(.degrees(cam.uiRotation))
+            Button {
+                PLHaptics.impact(.light)
+                flipTurns += 1
+                cam.flipCamera()
+            } label: {
+                RoundControl {
+                    Image(systemName: "arrow.triangle.2.circlepath.camera")
+                        .symbolEffect(.rotate.byLayer, value: flipTurns)
+                }
+                .rotationEffect(.degrees(cam.uiRotation))
             }
-            .foregroundStyle(.white)
+            .buttonStyle(PressScale())
+            .accessibilityLabel("切换前后镜头").accessibilityIdentifier("flip")
         }
         .padding(.horizontal, 18)
     }
@@ -641,11 +805,15 @@ struct CameraScreen: View {
 
     private func setTick(_ p: Param, _ t: Int) {
         switch p {
-        case .ev: cam.ev = cam.evRange.lowerBound + Float(t) / 10
+        case .ev:
+            cam.ev = cam.evRange.lowerBound + Float(t) / 10
+            evFromDial = abs(cam.ev) > 0.001
         case .exposure: dev.exposure = Float(t) / 10 - 3
         case .iso: if isoTable.indices.contains(t) { cam.iso = Float(isoTable[t]).clamped(to: cam.isoRange) }
         case .shutter: if shutterTable.indices.contains(t) { cam.shutter = shutterTable[t].clamped(to: cam.shutterRange) }
-        case .wb: cam.kelvin = Float((t + 25) * 100)
+        case .wb:
+            cam.kelvin = Float((t + 25) * 100)
+            wbFromDial = true
         case .focus: cam.focus = Float(t) / 50
         case .saturation: dev.saturation = Float(t) / 20
         case .contrast: dev.contrast = Float(t - 20) / 20
@@ -673,10 +841,10 @@ struct CameraScreen: View {
 
     private func setAuto(_ p: Param) {
         switch p {
-        case .ev: cam.ev = 0
+        case .ev: cam.ev = 0; evFromDial = false
         case .iso: cam.iso = nil
         case .shutter: cam.shutter = nil
-        case .wb: cam.kelvin = nil
+        case .wb: cam.kelvin = nil; wbFromDial = false; wbLocked = false
         case .focus: cam.focus = nil
         case .exposure: dev.exposure = 0
         case .saturation: dev.saturation = RAWColor.saturation
@@ -696,7 +864,7 @@ struct CameraScreen: View {
 
     private func paramValue(_ p: Param) -> String {
         switch p {
-        case .ev: String(format: "%+.1f", cam.ev)
+        case .ev: String(format: "%+.1f", cam.iso != nil && cam.shutter != nil ? cam.liveMeterEV : cam.ev)
         case .iso: "\(Int((cam.iso ?? cam.liveISO).rounded()))"
         case .shutter: shutterText(cam.shutter ?? cam.liveShutter)
         case .wb: "\(Int(((cam.kelvin ?? cam.liveKelvin) / 100).rounded()) * 100)K"
@@ -747,6 +915,162 @@ extension Comparable {
     func clamped(to r: ClosedRange<Self>) -> Self { min(max(self, r.lowerBound), r.upperBound) }
 }
 
+/// One visual language for every round control: 44 pt hit area, 40 pt dark disc with a hairline
+/// rim, SF Symbol at 17 pt semibold. `accent` switches to the yellow "active" state.
+/// Focus box with exposure (right, vertical) and white balance (bottom, horizontal) sliders.
+/// Both sliders share one design: a hairline track that brightens while dragging, a thumb, and a
+/// value pill that appears only when the value differs from auto or is being changed.
+enum ViewfinderDragAxis { case ev, wb }
+
+struct FocusReticle: View {
+    let ev: Float
+    let evRange: ClosedRange<Float>
+    let kelvin: Float
+    let kelvinManual: Bool
+    let wbLocked: Bool
+    let active: ViewfinderDragAxis?
+
+    private let box: CGFloat = 70
+    private let trackLen: CGFloat = 92
+    private let gap: CGFloat = 12
+
+    private var evFrac: CGFloat { CGFloat((ev - evRange.lowerBound) / max(0.01, evRange.upperBound - evRange.lowerBound)).clamped(to: 0...1) }
+    private var wbFrac: CGFloat { CGFloat((kelvin - 2500) / 7500).clamped(to: 0...1) }
+    private var evOn: Bool { active == .ev || abs(ev) > 0.05 }
+    private var wbOn: Bool { active == .wb || kelvinManual }
+
+    var body: some View {
+        ZStack {
+            corners
+            evSlider.offset(x: box / 2 + gap)
+            wbSlider.offset(y: box / 2 + gap)
+        }
+        .frame(width: box + 2 * (gap + 70), height: box + 2 * (gap + 40))
+        .animation(.snappy(duration: 0.2), value: active)
+        .animation(.snappy(duration: 0.2), value: evOn)
+        .animation(.snappy(duration: 0.2), value: wbOn)
+    }
+
+    /// Bracket corners instead of a full square: lighter over the subject, same yellow.
+    private var corners: some View {
+        Canvas { ctx, size in
+            let r = CGRect(origin: .zero, size: size).insetBy(dx: 0.75, dy: 0.75), l: CGFloat = 14
+            var p = Path()
+            for (o, dx, dy) in [(CGPoint(x: r.minX, y: r.minY), 1.0, 1.0), (CGPoint(x: r.maxX, y: r.minY), -1.0, 1.0),
+                                (CGPoint(x: r.minX, y: r.maxY), 1.0, -1.0), (CGPoint(x: r.maxX, y: r.maxY), -1.0, -1.0)] {
+                p.move(to: CGPoint(x: o.x + dx * l, y: o.y)); p.addLine(to: o); p.addLine(to: CGPoint(x: o.x, y: o.y + dy * l))
+            }
+            ctx.stroke(p, with: .color(.yellow), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            // centre tick
+            var c = Path(); c.move(to: CGPoint(x: r.midX - 3, y: r.midY)); c.addLine(to: CGPoint(x: r.midX + 3, y: r.midY))
+            c.move(to: CGPoint(x: r.midX, y: r.midY - 3)); c.addLine(to: CGPoint(x: r.midX, y: r.midY + 3))
+            ctx.stroke(c, with: .color(.yellow.opacity(0.6)), lineWidth: 1)
+        }
+        .frame(width: box, height: box)
+        .shadow(color: .black.opacity(0.35), radius: 1.5)
+    }
+
+    private func track(vertical: Bool, frac: CGFloat, highlighted: Bool, gradient: [Color]?) -> some View {
+        let len = highlighted ? trackLen : trackLen * 0.72
+        return ZStack {
+            Capsule()
+                .fill(gradient.map { AnyShapeStyle(LinearGradient(colors: $0, startPoint: .leading, endPoint: .trailing)) } ?? AnyShapeStyle(Color.white))
+                .opacity(highlighted ? 0.85 : 0.35)
+                .frame(width: vertical ? 1.5 : len, height: vertical ? len : 1.5)
+            // centre detent
+            Capsule().fill(.white.opacity(0.7)).frame(width: vertical ? 5 : 1, height: vertical ? 1 : 5)
+        }
+        .shadow(color: .black.opacity(0.4), radius: 1)
+        .frame(width: vertical ? 20 : len, height: vertical ? len : 20)
+        .overlay {
+            let off = (frac - 0.5) * len
+            thumb(vertical: vertical, highlighted: highlighted)
+                .offset(x: vertical ? 0 : off, y: vertical ? -off : 0)
+        }
+    }
+
+    @ViewBuilder private func thumb(vertical: Bool, highlighted: Bool) -> some View {
+        if vertical {
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: highlighted ? 15 : 12, weight: .semibold))
+                .foregroundStyle(.yellow)
+                .shadow(color: .black.opacity(0.55), radius: 2)
+        } else {
+            Circle().fill(.yellow)
+                .frame(width: highlighted ? 11 : 8, height: highlighted ? 11 : 8)
+                .overlay(Circle().strokeBorder(.black.opacity(0.35), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.55), radius: 2)
+        }
+    }
+
+    private func pill(_ t: String, icon: String? = nil) -> some View {
+        HStack(spacing: 3) {
+            if let icon { Image(systemName: icon).font(.system(size: 8, weight: .bold)) }
+            Text(t).font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+        }
+        .foregroundStyle(.yellow)
+        .padding(.horizontal, 6).frame(height: 18)
+        .background(Capsule().fill(.black.opacity(0.55)))
+        .fixedSize()
+    }
+
+    private var evSlider: some View {
+        track(vertical: true, frac: evFrac, highlighted: active == .ev, gradient: nil)
+            .overlay(alignment: .leading) {
+                if evOn {
+                    pill(String(format: "%+.1f", ev))
+                        .offset(x: 18, y: -(evFrac - 0.5) * (active == .ev ? trackLen : trackLen * 0.72))
+                        .transition(.opacity)
+                }
+            }
+    }
+
+    private var wbSlider: some View {
+        track(vertical: false, frac: wbFrac, highlighted: active == .wb,
+              gradient: [Color(red: 0.55, green: 0.78, blue: 1), .white, Color(red: 1, green: 0.72, blue: 0.4)])
+            .overlay(alignment: .top) {
+                if wbOn {
+                    pill("\(Int((kelvin / 100).rounded()) * 100)K", icon: wbLocked ? "lock.fill" : nil)
+                        .offset(x: (wbFrac - 0.5) * (active == .wb ? trackLen : trackLen * 0.72), y: 18)
+                        .transition(.opacity)
+                }
+            }
+    }
+}
+
+/// Subtle press feedback shared by the round controls.
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+struct RoundControl<Label: View>: View {
+    var accent = false
+    var size: CGFloat = 40
+    /// Placed over the live image: dark disc so it stays legible on bright scenes.
+    var overImage = false
+    @ViewBuilder var label: () -> Label
+    private var fill: Color {
+        if overImage { return .black.opacity(0.5) }
+        return accent ? Color.yellow.opacity(0.18) : Color.white.opacity(0.12)
+    }
+    var body: some View {
+        label()
+            .font(.system(size: size >= 40 ? 17 : 15, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(accent ? Color.yellow : .white)
+            .frame(width: size, height: size)
+            .background(Circle().fill(fill))
+            .overlay(Circle().strokeBorder(accent ? Color.yellow.opacity(0.55) : Color.white.opacity(0.14), lineWidth: 0.75))
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+    }
+}
+
 func shutterText(_ s: Double) -> String {
     guard s > 0 else { return "--" }
     return s >= 0.5 ? String(format: "%.1f\"", s) : "1/\(Int((1 / s).rounded()))"
@@ -758,6 +1082,8 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var cam: CameraEngine
     @Binding var dev: DevelopSettings
+    @AppStorage("hapticsEnabled") private var hapticsEnabled = true
+    @AppStorage("cameraControlSliders") private var cameraControlSliders = true
     @State private var showAdvanced = false
 
     var body: some View {
@@ -776,6 +1102,15 @@ struct SettingsSheet: View {
                         .disabled(cam.maxBracket < 2)
                     }
                     Toggle("前置自拍镜像", isOn: $cam.mirrorFront)
+                    Toggle("触感反馈", isOn: $hapticsEnabled)
+                    Toggle(isOn: $cameraControlSliders) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("相机按键调节参数")
+                            Text("轻按并滑动相机控制键调节 EV、焦段与风格；关闭后仅保留重按拍照")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 } header: {
                     Text("拍摄")
                 } footer: {

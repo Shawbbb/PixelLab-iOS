@@ -1,5 +1,66 @@
+import AudioToolbox
 import AVFoundation
+import CoreHaptics
 import Foundation
+import UIKit
+
+enum PLHaptics {
+    @MainActor private static var engine: CHHapticEngine?
+
+    static var enabled: Bool {
+        UserDefaults.standard.object(forKey: "hapticsEnabled") as? Bool ?? true
+    }
+
+    @MainActor private static func ensureEngine() -> CHHapticEngine? {
+        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return nil }
+        if engine == nil {
+            if let e = try? CHHapticEngine() {
+                e.playsHapticsOnly = true
+                e.isAutoShutdownEnabled = true
+                e.resetHandler = { Task { @MainActor in try? engine?.start() } }
+                engine = e
+            }
+        }
+        try? engine?.start()
+        return engine
+    }
+
+    @MainActor private static func playTransient(intensity: Float, sharpness: Float) {
+        guard enabled else { return }
+        if let e = ensureEngine() {
+            let ev = CHHapticEvent(
+                eventType: .hapticTransient,
+                parameters: [
+                    CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity),
+                    CHHapticEventParameter(parameterID: .hapticSharpness, value: sharpness),
+                ],
+                relativeTime: 0
+            )
+            if let pattern = try? CHHapticPattern(events: [ev], parameters: []),
+               let player = try? e.makePlayer(with: pattern) {
+                try? player.start(atTime: CHHapticTimeImmediate)
+                return
+            }
+        }
+        AudioServicesPlaySystemSound(1519)
+    }
+
+    @MainActor static func prepareSelection() {
+        guard enabled else { return }
+        _ = ensureEngine()
+    }
+
+    @MainActor static func selection() {
+        playTransient(intensity: 0.42, sharpness: 0.85)
+    }
+
+    @MainActor static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
+        switch style {
+        case .medium: playTransient(intensity: 0.72, sharpness: 0.65)
+        default: playTransient(intensity: 0.52, sharpness: 0.75)
+        }
+    }
+}
 
 // MARK: - What the shutter produces
 //

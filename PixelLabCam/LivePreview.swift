@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import CoreImage
 import MetalKit
 import SwiftUI
@@ -21,7 +22,14 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     private var zoom: CGFloat = 1
     private var raw = true
     private var pending = false
+    private var scopeVisible = true
     weak var view: MTKView?
+
+    func setScopeVisible(_ visible: Bool) {
+        lock.lock()
+        scopeVisible = visible
+        lock.unlock()
+    }
 
     func update(_ dev: DevelopSettings, pipeline: Pipeline, lens: Lens) {
         lock.lock()
@@ -121,7 +129,18 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         }
     }
 
-    func redraw() { DispatchQueue.main.async { [weak self] in self?.view?.draw() } }
+    func redraw() {
+        lock.lock()
+        let schedule = !pending
+        pending = true
+        lock.unlock()
+        guard schedule else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); self.pending = false; self.lock.unlock()
+            self.view?.draw()
+        }
+    }
 
     func attach(to session: AVCaptureSession) {
         session.beginConfiguration()
@@ -159,11 +178,16 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     nonisolated func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let img = CIImage(cvPixelBuffer: pb)
-        lock.lock(); frame = img; let z = zoom; let schedule = !pending; pending = true; lock.unlock()
+        lock.lock(); frame = img; let z = zoom; let showScope = scopeVisible; let schedule = !pending; pending = true; lock.unlock()
         frameCount += 1
-        if frameCount % 2 == 0, let cb = onScope {
-            let (clip, bins, wave) = Self.scope(pb, zoom: z)
-            cb(clip, bins, wave)
+        if let cb = onScope {
+            if showScope && frameCount % 2 == 0 {
+                let (clip, bins, wave) = Self.scope(pb, zoom: z)
+                cb(clip, bins, wave)
+            } else if !showScope && frameCount % 12 == 0 {
+                let (clip, _, _) = Self.scope(pb, zoom: z)
+                cb(clip, [], [])
+            }
         }
         if schedule {
             DispatchQueue.main.async { [weak self] in
@@ -237,17 +261,41 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
 
 struct PreviewSurface: UIViewRepresentable {
     let preview: LivePreview
+    var captureEnabled: Bool = true
     var onTap: (CGPoint, CGSize) -> Void
+    var onCapture: () -> Void = {}
+
     func makeUIView(context: Context) -> MTKView {
         let v = preview.makeView()
         v.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:))))
+        let coord = context.coordinator
+        let interaction = AVCaptureEventInteraction { [weak coord] event in
+            if event.phase == .ended {
+                coord?.onCapture()
+            }
+        }
+        interaction.isEnabled = captureEnabled
+        v.addInteraction(interaction)
+        coord.interaction = interaction
         return v
     }
-    func updateUIView(_ uiView: MTKView, context: Context) { context.coordinator.onTap = onTap }
-    func makeCoordinator() -> Coordinator { Coordinator(onTap: onTap) }
+
+    func updateUIView(_ uiView: MTKView, context: Context) {
+        context.coordinator.onTap = onTap
+        context.coordinator.onCapture = onCapture
+        context.coordinator.interaction?.isEnabled = captureEnabled
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onTap: onTap, onCapture: onCapture) }
+
     final class Coordinator: NSObject {
         var onTap: (CGPoint, CGSize) -> Void
-        init(onTap: @escaping (CGPoint, CGSize) -> Void) { self.onTap = onTap }
+        var onCapture: () -> Void
+        var interaction: AVCaptureEventInteraction?
+        init(onTap: @escaping (CGPoint, CGSize) -> Void, onCapture: @escaping () -> Void) {
+            self.onTap = onTap
+            self.onCapture = onCapture
+        }
         @objc func tap(_ g: UITapGestureRecognizer) { if let v = g.view { onTap(g.location(in: v), v.bounds.size) } }
     }
 }
