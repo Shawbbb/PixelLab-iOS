@@ -9,18 +9,92 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     private let queue = DispatchQueue(label: "pixellab.preview")
     private let device = MTLCreateSystemDefaultDevice()!
     private lazy var commandQueue = device.makeCommandQueue()!
-    private lazy var ctx = CIContext(mtlDevice: device, options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!, .cacheIntermediates: false])
+    private let ctx = Developer.ctx
+    private lazy var thumbCtx = CIContext(mtlDevice: device, options: [
+        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!,
+        .workingFormat: CIFormat.RGBAh,
+        .cacheIntermediates: true,
+    ])
     private let lock = NSLock()
     private var frame: CIImage?
-    private var _look: Look = .natural
+    private var settings = DevelopSettings()
+    private var zoom: CGFloat = 1
+    private var raw = true
+    private var pending = false
     weak var view: MTKView?
 
-    var look: Look {
-        get { lock.lock(); defer { lock.unlock() }; return _look }
-        set { lock.lock(); _look = newValue; lock.unlock(); redraw() }
+    func update(_ dev: DevelopSettings, pipeline: Pipeline, lens: Lens) {
+        lock.lock()
+        settings = dev
+        zoom = pipeline.previewZoom(lens)
+        raw = pipeline.isRAW
+        lock.unlock()
+        redraw()
     }
-    /// Live highlight-clipping fraction of the latest preview frame (0…1).
-    var onClip: ((Float) -> Void)?
+
+    private func snapshot() -> (CIImage?, DevelopSettings, Bool) {
+        lock.lock()
+        let image = frame, d = settings, z = zoom, isRaw = raw
+        lock.unlock()
+        return (image.map { Developer.cropTo($0, zoom: z, aspect: nil) }, d, isRaw)
+    }
+
+    // Video is already processed by the ISP. Apply changes relative to the default look.
+    static func adjusted(_ input: CIImage, _ d: DevelopSettings, raw: Bool) -> CIImage {
+        guard raw else { return input }
+        var img = input
+        if d.exposure != 0 { img = img.applyingFilter("CIExposureAdjust", parameters: ["inputEV": d.exposure]) }
+        if d.contrast != 0 { img = img.applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1 + d.contrast * 0.35]) }
+        var relative = d
+        relative.saturation /= RAWColor.saturation
+        if d.luminanceNR > 0.1 {
+            img = img.applyingFilter("CINoiseReduction", parameters: ["inputNoiseLevel": (d.luminanceNR - 0.1) * 0.05, "inputSharpness": 0])
+        }
+        return Developer.finish(img, relative)
+    }
+
+    func thumbnails(_ looks: [Look]) -> [Look: UIImage] {
+        let (image, d, raw) = snapshot()
+        guard let image, !looks.isEmpty else { return [:] }
+        // Centre-crop to a square and render the base adjustment once into a tiny tile.
+        let side = min(image.extent.width, image.extent.height)
+        let sq = CGRect(x: image.extent.midX - side / 2, y: image.extent.midY - side / 2, width: side, height: side)
+        let tile = 160
+        let s = CGFloat(tile) / side
+        let base = Self.adjusted(
+            image.cropped(to: sq)
+                .transformed(by: CGAffineTransform(translationX: -sq.minX, y: -sq.minY))
+                .transformed(by: CGAffineTransform(scaleX: s, y: s))
+                .cropped(to: CGRect(x: 0, y: 0, width: tile, height: tile)),
+            d, raw: raw
+        )
+        guard let baseCG = thumbCtx.createCGImage(base, from: CGRect(x: 0, y: 0, width: tile, height: tile),
+                                                  format: .RGBA8, colorSpace: Developer.p3) else { return [:] }
+        let cached = CIImage(cgImage: baseCG)
+        // Composite all looks side-by-side into one strip so the GPU renders them in a single pass.
+        var strip = CIImage.empty()
+        for (i, look) in looks.enumerated() {
+            let styled = LookOps.apply(look, to: cached, spatial: false)
+                .cropped(to: CGRect(x: 0, y: 0, width: tile, height: tile))
+                .transformed(by: CGAffineTransform(translationX: CGFloat(i * tile), y: 0))
+            strip = i == 0 ? styled : styled.composited(over: strip)
+        }
+        let stripRect = CGRect(x: 0, y: 0, width: tile * looks.count, height: tile)
+        guard let atlas = thumbCtx.createCGImage(strip, from: stripRect, format: .RGBA8, colorSpace: Developer.p3) else {
+            return [:]
+        }
+        var result = [Look: UIImage](minimumCapacity: looks.count)
+        for (i, look) in looks.enumerated() {
+            if let slice = atlas.cropping(to: CGRect(x: i * tile, y: 0, width: tile, height: tile)) {
+                result[look] = UIImage(cgImage: slice)
+            }
+        }
+        return result
+    }
+    /// Live highlight-clipping fraction, 64-bin histogram, and 64×24 luma waveform of the latest preview frame.
+    var onScope: ((Float, [Float], [Float]) -> Void)?
+    static let waveCols = 64
+    static let waveRows = 24
     private var frameCount = 0
 
     override init() {
@@ -85,33 +159,68 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     nonisolated func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let img = CIImage(cvPixelBuffer: pb)
-        lock.lock(); frame = img; lock.unlock()
+        lock.lock(); frame = img; let z = zoom; let schedule = !pending; pending = true; lock.unlock()
         frameCount += 1
-        if frameCount % 10 == 0, let cb = onClip { cb(Self.clipFraction(pb)) }
-        DispatchQueue.main.async { [weak self] in self?.view?.draw() }
+        if frameCount % 2 == 0, let cb = onScope {
+            let (clip, bins, wave) = Self.scope(pb, zoom: z)
+            cb(clip, bins, wave)
+        }
+        if schedule {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.lock.lock(); self.pending = false; self.lock.unlock()
+                self.view?.draw()
+            }
+        }
     }
 
     /// Share of luma samples at the top of the range (full-range 8-bit Y plane, sparse sampling).
-    static func clipFraction(_ pb: CVPixelBuffer) -> Float {
+    static func histogram(_ pb: CVPixelBuffer, zoom: CGFloat = 1) -> (Float, [Float]) {
+        let s = scope(pb, zoom: zoom)
+        return (s.clip, s.bins)
+    }
+
+    /// Computes clip fraction, 64-bin luma histogram, and 64×24 luma waveform in a single pass.
+    static func scope(_ pb: CVPixelBuffer, zoom: CGFloat = 1) -> (clip: Float, bins: [Float], wave: [Float]) {
         CVPixelBufferLockBaseAddress(pb, .readOnly); defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return 0 }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return (0, [], []) }
         let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0)
         let bpr = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
         let p = base.assumingMemoryBound(to: UInt8.self)
+        let cols = waveCols, rows = waveRows
         var n = 0, c = 0
-        for y in stride(from: 0, to: h, by: 8) {
+        var bins = [Float](repeating: 0, count: 64)
+        var wave = [Float](repeating: 0, count: cols * rows)
+        let dx = Int(CGFloat(w) * (1 - 1 / zoom) / 2), dy = Int(CGFloat(h) * (1 - 1 / zoom) / 2)
+        let cropW = max(1, w - 2 * dx)
+        let ySteps = max(1, (h - 2 * dy) / 8)
+        for y in stride(from: dy, to: h - dy, by: 8) {
             let row = p + y * bpr
-            for x in stride(from: 0, to: w, by: 8) { n += 1; if row[x] >= 250 { c += 1 } }
+            for x in stride(from: dx, to: w - dx, by: 8) {
+                let v = Int(row[x])
+                n += 1
+                bins[v >> 2] += 1
+                let col = min(cols - 1, (x - dx) * cols / cropW)
+                let r = min(rows - 1, (v * rows) >> 8)
+                wave[col * rows + r] += 1
+                if v >= 250 { c += 1 }
+            }
         }
-        return n > 0 ? Float(c) / Float(n) : 0
+        let peak = max(1, bins.max() ?? 0)
+        let norm = max(1, Float(ySteps) * 0.28)
+        return (
+            n > 0 ? Float(c) / Float(n) : 0,
+            bins.map { sqrt($0 / peak) },
+            wave.map { min(1, sqrt($0 / norm)) }
+        )
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { redraw() }
 
     func draw(in view: MTKView) {
-        lock.lock(); let img = frame; let lk = _look; lock.unlock()
+        let (img, d, raw) = snapshot()
         guard let img, let drawable = view.currentDrawable, let cb = commandQueue.makeCommandBuffer() else { return }
-        let styled = LookOps.apply(lk, to: img, spatial: false)
+        let styled = LookOps.apply(d.look, to: Self.adjusted(img, d, raw: raw), grain: d.grain)
         let ds = view.drawableSize
         // aspect fill
         let s = max(ds.width / img.extent.width, ds.height / img.extent.height)

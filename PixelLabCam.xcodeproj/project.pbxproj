@@ -26,7 +26,9 @@
 		90A4764F76B7DC106DEF5F79 /* CameraEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 013C91A62698FF1C9880705B /* CameraEngine.swift */; };
 		9BF55C4EBFDEC58A7AAF8946 /* gr_cross-processing.lut in Resources */ = {isa = PBXBuildFile; fileRef = D58A1235617B4F87D6892682 /* gr_cross-processing.lut */; };
 		9D48448CCD5F822B7C3DA41C /* Kernels.metal in Sources */ = {isa = PBXBuildFile; fileRef = 890B80B272E288C546A0F5A7 /* Kernels.metal */; };
+		A2978CC751F5B7C345FBB658 /* ImagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 541839E049EFD7A76EADC1AC /* ImagingTests.swift */; };
 		B47A305A79459EFE0F64AC6A /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7ACF2A4E85AAC9164F86F0E /* Model.swift */; };
+		C3B06CEC01770E792AD3E595 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7D6216B8EDB50A254FC7258 /* Library.swift */; };
 		CC632A3BA24AAA7E7768A879 /* gr_bleach-bypass.lut in Resources */ = {isa = PBXBuildFile; fileRef = 1C6A9CBF59E6251394F61E62 /* gr_bleach-bypass.lut */; };
 		CD7CFC2E4545029EC962CB14 /* gr_positive-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = 6C0489CC4269A5E13823B454 /* gr_positive-film.lut */; };
 		DB93E8CA2CD275856A37C867 /* LICENSE-GRColorEngine.txt in Resources */ = {isa = PBXBuildFile; fileRef = DAD88DA5671E95C738C555CD /* LICENSE-GRColorEngine.txt */; };
@@ -44,6 +46,13 @@
 			remoteGlobalIDString = 4604A55DE239B7EC2729459F;
 			remoteInfo = PixelLab;
 		};
+		CCAB5D02074F5E242B3E9CC4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EF414D19A155E1D0A667A90F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4604A55DE239B7EC2729459F;
+			remoteInfo = PixelLab;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
@@ -54,9 +63,11 @@
 		3065E844DA35822A9AD55645 /* demo.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = demo.jpg; sourceTree = "<group>"; };
 		37C67E061FE90C7041CAA74B /* gr_soft-monotone.lut */ = {isa = PBXFileReference; path = "gr_soft-monotone.lut"; sourceTree = "<group>"; };
 		41CDD2DAC823193E4807672B /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		541839E049EFD7A76EADC1AC /* ImagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImagingTests.swift; sourceTree = "<group>"; };
 		586E95A7CCA3A2ED93C5E4C6 /* gr_hdr-tone.lut */ = {isa = PBXFileReference; path = "gr_hdr-tone.lut"; sourceTree = "<group>"; };
 		6483DFE5451F898179F4D25D /* gr_standard.lut */ = {isa = PBXFileReference; path = gr_standard.lut; sourceTree = "<group>"; };
 		6C0489CC4269A5E13823B454 /* gr_positive-film.lut */ = {isa = PBXFileReference; path = "gr_positive-film.lut"; sourceTree = "<group>"; };
+		6C0640BE2C74D800EB66B32E /* PixelLabTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PixelLabTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7059C4C1E5186A8B32DE1993 /* gr_manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = gr_manifest.json; sourceTree = "<group>"; };
 		75491FFC07387C50A643F086 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		82B9CBD522551C51F2553E4B /* gr_monotone.lut */ = {isa = PBXFileReference; path = gr_monotone.lut; sourceTree = "<group>"; };
@@ -67,6 +78,7 @@
 		B7ACF2A4E85AAC9164F86F0E /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
 		C5353FB1C2F48AF6EB88EAD5 /* PixelLab.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PixelLab.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C640D8A2C763ED5BF8D46370 /* gr_vivid.lut */ = {isa = PBXFileReference; path = gr_vivid.lut; sourceTree = "<group>"; };
+		C7D6216B8EDB50A254FC7258 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
 		D472F14BB193955C1DFF447C /* Developer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Developer.swift; sourceTree = "<group>"; };
 		D58A1235617B4F87D6892682 /* gr_cross-processing.lut */ = {isa = PBXFileReference; path = "gr_cross-processing.lut"; sourceTree = "<group>"; };
 		DAD88DA5671E95C738C555CD /* LICENSE-GRColorEngine.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE-GRColorEngine.txt"; sourceTree = "<group>"; };
@@ -90,6 +102,7 @@
 				0E47163B6F60951272305628 /* Dial.swift */,
 				ECF886AD3395514AA632772D /* DialBench.swift */,
 				890B80B272E288C546A0F5A7 /* Kernels.metal */,
+				C7D6216B8EDB50A254FC7258 /* Library.swift */,
 				2DD238DF28C74B124FFEF7A6 /* LivePreview.swift */,
 				F69B94233AA3E610ABD273E8 /* Looks.swift */,
 				B7ACF2A4E85AAC9164F86F0E /* Model.swift */,
@@ -103,6 +116,7 @@
 			isa = PBXGroup;
 			children = (
 				C5353FB1C2F48AF6EB88EAD5 /* PixelLab.app */,
+				6C0640BE2C74D800EB66B32E /* PixelLabTests.xctest */,
 				F94F5313DC765CE5CA005836 /* PixelLabUITests.xctest */,
 			);
 			name = Products;
@@ -137,10 +151,19 @@
 			path = UITests;
 			sourceTree = "<group>";
 		};
+		90101E5CD437A1798D779D33 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				541839E049EFD7A76EADC1AC /* ImagingTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
 		E35431DF96439A15AE33D31A = {
 			isa = PBXGroup;
 			children = (
 				10D58682466233697395E24A /* PixelLabCam */,
+				90101E5CD437A1798D779D33 /* Tests */,
 				6E9AE6329E77A129CB0B457D /* UITests */,
 				1EB9CFE8D1374296DFFD3550 /* Products */,
 			);
@@ -166,6 +189,24 @@
 			productName = PixelLab;
 			productReference = C5353FB1C2F48AF6EB88EAD5 /* PixelLab.app */;
 			productType = "com.apple.product-type.application";
+		};
+		95926A26679FCB1569DAF4E4 /* PixelLabTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 112B2F7AFD6519FD55CC88BE /* Build configuration list for PBXNativeTarget "PixelLabTests" */;
+			buildPhases = (
+				56CE9AA245CC78EE6D67B6D0 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				7554557BBDF1301A0AEA2804 /* PBXTargetDependency */,
+			);
+			name = PixelLabTests;
+			packageProductDependencies = (
+			);
+			productName = PixelLabTests;
+			productReference = 6C0640BE2C74D800EB66B32E /* PixelLabTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
 		};
 		DDF8DFA8D053C95EBB5B8E24 /* PixelLabUITests */ = {
 			isa = PBXNativeTarget;
@@ -197,7 +238,11 @@
 					4604A55DE239B7EC2729459F = {
 						DevelopmentTeam = ZF32KG88JP;
 					};
+					95926A26679FCB1569DAF4E4 = {
+						DevelopmentTeam = ZF32KG88JP;
+					};
 					DDF8DFA8D053C95EBB5B8E24 = {
+						DevelopmentTeam = ZF32KG88JP;
 						TestTargetID = 4604A55DE239B7EC2729459F;
 					};
 				};
@@ -217,6 +262,7 @@
 			projectRoot = "";
 			targets = (
 				4604A55DE239B7EC2729459F /* PixelLab */,
+				95926A26679FCB1569DAF4E4 /* PixelLabTests */,
 				DDF8DFA8D053C95EBB5B8E24 /* PixelLabUITests */,
 			);
 		};
@@ -249,6 +295,14 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		56CE9AA245CC78EE6D67B6D0 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A2978CC751F5B7C345FBB658 /* ImagingTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		9E19E703E2175310E68E6E19 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -267,6 +321,7 @@
 				F0D7A99E15B744940F194094 /* Dial.swift in Sources */,
 				3A076E7BDF872AFE6F3128B2 /* DialBench.swift in Sources */,
 				9D48448CCD5F822B7C3DA41C /* Kernels.metal in Sources */,
+				C3B06CEC01770E792AD3E595 /* Library.swift in Sources */,
 				EDFDC46BFC4424F3C613675D /* LivePreview.swift in Sources */,
 				2C108FF650A8EDEB824BFAB1 /* Looks.swift in Sources */,
 				B47A305A79459EFE0F64AC6A /* Model.swift in Sources */,
@@ -277,6 +332,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		7554557BBDF1301A0AEA2804 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4604A55DE239B7EC2729459F /* PixelLab */;
+			targetProxy = CCAB5D02074F5E242B3E9CC4 /* PBXContainerItemProxy */;
+		};
 		E094A1EA6AC1FAF3550E0E82 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 4604A55DE239B7EC2729459F /* PixelLab */;
@@ -290,7 +350,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = ZF32KG88JP;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = PixelLab;
@@ -299,14 +359,13 @@
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "PixelLab 需要把照片存入相册";
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UIRequiresFullScreen = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.7;
 				MTLLINKER_FLAGS = "-cikernel";
 				MTL_COMPILER_FLAGS = "-fcikernel";
 				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab;
@@ -322,7 +381,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = ZF32KG88JP;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = PixelLab;
@@ -331,14 +390,13 @@
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "PixelLab 需要把照片存入相册";
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UIRequiresFullScreen = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.7;
 				MTLLINKER_FLAGS = "-cikernel";
 				MTL_COMPILER_FLAGS = "-fcikernel";
 				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab;
@@ -409,6 +467,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = ZF32KG88JP;
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -423,10 +482,30 @@
 			};
 			name = Debug;
 		};
+		9C43FBA598E7F7E105018CC0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = ZF32KG88JP;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.tests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PixelLab.app/PixelLab";
+			};
+			name = Debug;
+		};
 		AFF7698AB59173CBAF13BAF4 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = ZF32KG88JP;
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -438,6 +517,25 @@
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = PixelLab;
+			};
+			name = Release;
+		};
+		BEBDA12A4D01A52B97526400 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = ZF32KG88JP;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.tests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PixelLab.app/PixelLab";
 			};
 			name = Release;
 		};
@@ -507,6 +605,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		112B2F7AFD6519FD55CC88BE /* Build configuration list for PBXNativeTarget "PixelLabTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9C43FBA598E7F7E105018CC0 /* Debug */,
+				BEBDA12A4D01A52B97526400 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		41C7986E8463ABA1DD186F71 /* Build configuration list for PBXNativeTarget "PixelLabUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

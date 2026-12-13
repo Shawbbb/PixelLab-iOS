@@ -3,6 +3,7 @@ import CoreImage.CIFilterBuiltins
 import ImageIO
 import Photos
 import UIKit
+import Vision
 import UniformTypeIdentifiers
 
 /// Colour defaults for this phone's Bayer RAW, fitted against Apple's own renders of the same
@@ -24,7 +25,12 @@ final class CaptureJob: @unchecked Sendable {
     let crop: CGFloat?
     var rawFrames: [(data: Data, exposure: Double)] = []
     var processedData: Data?
+    var needsAppleRef = false
     var metadata: [String: Any] = [:]
+    var iso: Float {
+        let exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        return (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue ?? 0
+    }
     var rawData: Data? { rawFrames.first?.data }
     init(pipeline: Pipeline, lens: Lens, develop: DevelopSettings, mirrored: Bool, crop: CGFloat?) {
         self.pipeline = pipeline; self.lens = lens; self.develop = develop; self.mirrored = mirrored; self.crop = crop
@@ -43,37 +49,38 @@ enum Developer {
     static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
 
     static func process(_ job: CaptureJob) async -> Result {
-        let base = "PL_\(stamp())_\(job.lens.id)"
+        let base = "PL_\(stamp())_\(job.lens.id)_\(UUID().uuidString.prefix(8))"
         var dngURL: URL?
         var appleURL: URL?
         var notes: [String] = []
 
         if let raw = job.rawData, job.develop.saveDNG {
             let u = docs.appendingPathComponent(base + ".dng")
-            if (try? raw.write(to: u)) != nil { dngURL = u }
+            if (try? raw.write(to: u, options: .atomic)) != nil { dngURL = u } else { notes.append("DNG 写入失败") }
             for (i, f) in job.rawFrames.dropFirst().enumerated() {
-                try? f.data.write(to: docs.appendingPathComponent(base + "_b\(i + 1).dng"))
+                if (try? f.data.write(to: docs.appendingPathComponent(base + "_b\(i + 1).dng"), options: .atomic)) == nil { notes.append("副帧写入失败") }
             }
         }
         if let p = job.processedData, job.pipeline.isRAW, job.develop.keepApplePhoto {
             let u = docs.appendingPathComponent(base + "_apple.heic")
-            if (try? p.write(to: u)) != nil { appleURL = u }
+            if (try? p.write(to: u, options: .atomic)) != nil { appleURL = u } else { notes.append("系统副本写入失败") }
         }
 
         let meta = cleanMetadata(job.metadata)
         var out: URL?
         var thumb: CIImage?
 
-        if job.pipeline.isRAW, !job.rawFrames.isEmpty {
+        if job.pipeline.isRAW {
+            guard !job.rawFrames.isEmpty else { return Result(thumb: nil, message: "没有收到 RAW，未生成冲洗成片") }
             guard let (sdr, hdr) = developRAW(job, notes: &notes) else { return Result(thumb: nil, message: "RAW 冲洗失败") }
             thumb = sdr
-            out = write(sdr: sdr, hdr: job.develop.hdr ? hdr : nil, meta: meta, name: base)
+            out = write(sdr: sdr, hdr: job.develop.hdr ? hdr : nil, meta: meta, name: base, quality: job.develop.outputQuality)
         } else if let data = job.processedData {
-            let untouched: Bool = { if case .natural = job.develop.look { return job.develop.grain == 0 }; return false }()
+            let untouched = job.develop.look == .natural && job.develop.grain == 0
             if untouched && (job.develop.hdr || !hasGainMap(data)) && aspectMatches(data, job.crop) {
                 // Apple's file exactly as delivered (keeps its own gain map and EXIF).
                 let u = docs.appendingPathComponent(base + ".heic")
-                if (try? data.write(to: u)) != nil { out = u }
+                if (try? data.write(to: u, options: .atomic)) != nil { out = u }
                 thumb = CIImage(data: data, options: [.applyOrientationProperty: true])
             } else if let hdrIn = CIImage(data: data, options: [.applyOrientationProperty: true, .expandToHDR: true]) {
                 let hdrC = cropTo(hdrIn, zoom: 1, aspect: job.crop)
@@ -81,12 +88,17 @@ enum Developer {
                 let sdrIn = toneMap(hdrS)
                 let sdr = LookOps.apply(job.develop.look, to: sdrIn, grain: job.develop.grain)
                 thumb = sdr
-                out = write(sdr: sdr, hdr: job.develop.hdr ? carryHeadroom(look: sdr, sdr: sdrIn, hdr: hdrS) : nil, meta: meta, name: base)
+                out = write(sdr: sdr, hdr: job.develop.hdr ? carryHeadroom(look: sdr, sdr: sdrIn, hdr: hdrS) : nil, meta: meta, name: base, quality: job.develop.outputQuality)
             }
         }
 
         guard let out else { return Result(thumb: nil, message: "保存失败") }
-        var msg = "已保存 \(job.pipeline.title) · \(job.develop.hdr ? "HDR" : "SDR")"
+        if dngURL != nil {
+            do { try Recipe(job).store(nextTo: out) } catch { notes.append("配方保存失败") }
+        }
+        let gain = (try? Data(contentsOf: out, options: .mappedIfSafe)).map(hasGainMap)
+        let format = gain.map { $0 ? "HDR" : "SDR" } ?? "格式未验证"
+        var msg = "已保存 \(job.pipeline.title) · \(format)"
         if !notes.isEmpty { msg += " · " + notes.joined(separator: " · ") }
         if job.develop.saveToPhotos {
             msg += await saveToPhotos(primary: out, dng: dngURL, apple: appleURL) ? " · 已存入相册" : " · 相册写入失败"
@@ -102,10 +114,13 @@ enum Developer {
         f.exposure = d.exposure + comp
         f.boostAmount = 1
         if f.isContrastSupported { f.contrastAmount = d.contrast }
-        if f.isSharpnessSupported { f.sharpnessAmount = d.sharpness }
-        if f.isDetailSupported { f.detailAmount = d.sharpness }
-        if f.isLuminanceNoiseReductionSupported { f.luminanceNoiseReductionAmount = d.luminanceNR }
-        if f.isColorNoiseReductionSupported { f.colorNoiseReductionAmount = d.colorNR }
+        if f.isSharpnessSupported { f.sharpnessAmount = 0 }
+        if f.isDetailSupported { f.detailAmount = 0 }
+        let frontNoise: Float = d.adaptive && job.lens.isFront ? min(1, max(0, (job.iso - 280) / 180)) : 0
+        if f.isLuminanceNoiseReductionSupported {
+            f.luminanceNoiseReductionAmount = min(1, d.noise(iso: job.iso) * (1 + 1.8 * frontNoise))
+        }
+        if f.isColorNoiseReductionSupported { f.colorNoiseReductionAmount = min(1, d.colorNR * (1 + 0.85 * frontNoise)) }
         if f.isLocalToneMapSupported { f.localToneMapAmount = job.pipeline == .proRAW ? 0.3 : 0 }
         if f.isLensCorrectionSupported { f.isLensCorrectionEnabled = d.lensCorrection }
         if f.isHighlightRecoverySupported { f.isHighlightRecoveryEnabled = true }
@@ -116,28 +131,127 @@ enum Developer {
         guard let refData = job.rawData, let f = CIRAWFilter(imageData: refData, identifierHint: UTType.dng.identifier) else { return nil }
         configure(f, job)
         let frames = job.rawFrames.map { RAWFrame(data: $0.data, exposure: $0.exposure) }
+        var merged = false
         if let merge = Stacker.makeMerge(frames: frames, configure: { configure($0, job) }) {
+            merge.protection = min(1, max(0, job.develop.highlights ?? 0))
             f.linearSpaceFilter = merge
-            notes.append("堆栈 \(frames.count) 张")
+            merged = true
+            notes.append("堆栈 \(merge.stages.count + 1) 张")
         }
-        f.extendedDynamicRangeAmount = max(0.3, job.develop.hdrAmount) * (frames.count > 1 ? 1.5 : 1)
+        if frames.count > 1 && !merged { notes.append("对齐失败，使用单帧") }
+        // A RAW decoder strength is not a display multiplier. Extract a stable linear
+        // source even if bracket alignment fails, then map to the requested headroom.
+        let legacy = min(2, max(0.3, job.develop.hdrAmount) * (merged ? 1.5 : 1))
+        f.extendedDynamicRangeAmount = job.develop.hdrPeak == nil ? legacy : 1.6
         guard var hdr = f.outputImage else { return nil }
 
         hdr = cropTo(hdr, zoom: job.lens.cropZoom, aspect: job.crop)
         if job.mirrored { hdr = mirror(hdr) }
-        hdr = saturate(hdr, job.develop.saturation)
-        hdr = ctx.calculateHDRStats(for: hdr) ?? hdr
-
-        let sdrBase = toneMap(hdr)
+        if job.develop.defringe == true { hdr = removeFringes(hdr) }
+        hdr = cleanShadows(hdr, iso: job.iso, settings: job.develop)
+        if job.lens.isFront, job.develop.portraitFill == true {
+            hdr = fillBacklitPortrait(hdr)
+        }
+        hdr = finish(hdr, job.develop)
+        let sdrBase: CIImage
+        if let peak = job.develop.hdrPeak, let pair = naturalTone(hdr, exposure: frames.first?.exposure ?? 0, peak: peak, highlights: job.develop.highlights ?? 0) {
+            sdrBase = pair.sdr
+            hdr = pair.hdr
+        } else {
+            hdr = ctx.calculateHDRStats(for: hdr) ?? hdr
+            sdrBase = toneMap(hdr)
+        }
         let sdr = LookOps.apply(job.develop.look, to: sdrBase, grain: job.develop.grain)
         if case .natural = job.develop.look, job.develop.grain == 0 { return (sdr, hdr) }
-        return (sdr, carryHeadroom(look: sdr, sdr: sdrBase, hdr: hdr))
+        return (sdr, carryHeadroom(look: sdr, sdr: sdrBase, hdr: hdr, peak: job.develop.hdrPeak))
+    }
+
+    static func cleanShadows(_ image: CIImage, iso: Float, settings d: DevelopSettings) -> CIImage {
+        guard d.adaptive, iso > 250, let kernel = PLKernels.shadow else { return image }
+        let strength = min(1, (iso - 250) / 250)
+        let color = min(0.88, 2.2 * d.colorNR) * strength
+        let luma = min(0.68, 5.5 * d.luminanceNR) * strength
+        let low = image.clampedToExtent().applyingGaussianBlur(sigma: 1.1)
+        let broad = image.clampedToExtent().applyingGaussianBlur(sigma: 2.6)
+        return kernel.apply(extent: image.extent, roiCallback: { _, r in r },
+                            arguments: [image, low, broad, luma, color]) ?? image
+    }
+
+    static func portraitEV(face: Float, background: Float) -> Float {
+        guard face > 0.005, face < 0.23, background > 0.35 else { return 0 }
+        let contrast = min(1, max(0, log2(background / face) - 1.5))
+        return min(1.85, log2(0.23 / face)) * contrast
+    }
+
+    static func fillBacklitPortrait(_ image: CIImage) -> CIImage {
+        guard let kernel = PLKernels.portrait else { return image }
+        let e = image.extent
+        let scale = 512 / max(e.width, e.height)
+        let thumb = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cg = ctx.createCGImage(thumb, from: thumb.extent, format: .RGBA8,
+                                         colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) else { return image }
+        let request = VNDetectFaceRectanglesRequest()
+        do { try VNImageRequestHandler(cgImage: cg).perform([request]) } catch { return image }
+        guard let bounds = request.results?.filter({ $0.confidence > 0.5 })
+            .max(by: { $0.boundingBox.width < $1.boundingBox.width })?.boundingBox,
+              bounds.width > 0.1 else { return image }
+
+        // Sample in CI's bottom-left coordinates, independent of bitmap row ordering.
+        let preview = CIImage(cgImage: cg)
+        func mean(_ region: CGRect) -> Float {
+            let avg = preview.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: region)])
+            var pixel = [Float](repeating: 0, count: 4)
+            ctx.render(avg, toBitmap: &pixel, rowBytes: 16, bounds: avg.extent, format: .RGBAf, colorSpace: nil)
+            return pixel[0] * 0.229 + pixel[1] * 0.6917 + pixel[2] * 0.0793
+        }
+        let rect = VNImageRectForNormalizedRect(bounds, cg.width, cg.height)
+        let face = mean(rect.insetBy(dx: rect.width * 0.20, dy: rect.height * 0.20))
+        let edge = preview.extent.width * 0.20
+        let background = max(mean(CGRect(x: 0, y: 0, width: edge, height: preview.extent.height)),
+                             mean(CGRect(x: preview.extent.width - edge, y: 0, width: edge, height: preview.extent.height)))
+        let ev = portraitEV(face: face, background: background)
+        guard ev > 0 else { return image }
+        let ellipse = CIVector(x: e.minX + bounds.midX * e.width, y: e.minY + bounds.midY * e.height,
+                               z: bounds.width * e.width * 0.62, w: bounds.height * e.height * 0.65)
+        return kernel.apply(extent: e, roiCallback: { _, r in r }, arguments: [image, ellipse, ev]) ?? image
+    }
+
+    static func removeFringes(_ source: CIImage) -> CIImage {
+        guard let kernel = PLKernels.defringe else { return source }
+        return kernel.apply(extent: source.extent, roiCallback: { _, rect in
+            rect.insetBy(dx: -6, dy: -6)
+        }, arguments: [source.clampedToExtent()]) ?? source
+    }
+
+    static func naturalTone(_ source: CIImage, exposure: Double, peak: Float, highlights: Float = 0.75) -> (sdr: CIImage, hdr: CIImage)? {
+        guard let kernel = PLKernels.tone else { return nil }
+        // ISO * seconds approximates inverse scene illuminance on the fixed-aperture Air.
+        // Blend continuously between the two measured scenes; unknown EXIF stays conservative.
+        let t = exposure > 0 && exposure.isFinite ? min(1, max(0, log2(2.4 / exposure) / 3.5)) : 0
+        let daylight = Float(t * t * (3 - 2 * t))
+        let cap = min(6, max(1.5, peak))
+        func map(_ mode: Float) -> CIImage? {
+            kernel.apply(extent: source.extent, roiCallback: { _, r in r },
+                         arguments: [source, daylight, cap, mode, min(1, max(0, highlights))])
+        }
+        guard let base = map(0), let hdr = map(1) else { return nil }
+        return (base.settingContentHeadroom(1), hdr.settingContentHeadroom(0))
+    }
+
+    static func finish(_ img: CIImage, _ d: DevelopSettings) -> CIImage {
+        let low = d.sharpness > 0 ? img.clampedToExtent().applyingGaussianBlur(sigma: 1.2).cropped(to: img.extent) : img
+        if let result = PLKernels.finish?.apply(extent: img.extent, roiCallback: { _, r in r },
+                                                arguments: [img, low, d.sharpness, d.saturation, Float(d.adaptive ? 1 : 0)]) {
+            return result
+        }
+        return saturate(img, d.saturation)
     }
 
     /// Luminance-preserving chroma scale in linear light.
     static func saturate(_ img: CIImage, _ s: Float) -> CIImage {
         guard abs(s - 1) > 0.001 else { return img }
-        let r: CGFloat = 0.2126, g: CGFloat = 0.7152, b: CGFloat = 0.0722, k = CGFloat(s), o = 1 - k
+        let r: CGFloat = 0.2290, g: CGFloat = 0.6917, b: CGFloat = 0.0793, k = CGFloat(s), o = 1 - k
         return img.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: o * r + k, y: o * g, z: o * b, w: 0),
             "inputGVector": CIVector(x: o * r, y: o * g + k, z: o * b, w: 0),
@@ -171,22 +285,110 @@ enum Developer {
         return o.transformed(by: CGAffineTransform(translationX: -o.extent.minX, y: -o.extent.minY))
     }
 
-    static func carryHeadroom(look: CIImage, sdr: CIImage, hdr: CIImage) -> CIImage {
+    static func carryHeadroom(look: CIImage, sdr: CIImage, hdr: CIImage, peak: Float? = nil) -> CIImage {
         guard let k = PLKernels.carry else { return look }
-        return k.apply(extent: look.extent, roiCallback: { _, r in r }, arguments: [look, sdr, hdr]) ?? look
+        return k.apply(extent: look.extent, roiCallback: { _, r in r }, arguments: [look, sdr, hdr, peak.map { min(6, max(1.5, $0)) } ?? Float(16)]) ?? look
     }
 
     // MARK: Output
 
-    /// One HEIF: SDR base plus, when `hdr` is given, an ISO 21496-1 / Apple gain map.
-    static func write(sdr: CIImage, hdr: CIImage?, meta: [String: Any], name: String) -> URL? {
-        let sdrImg = sdr.settingAlphaOne(in: sdr.extent).settingProperties(meta)
+    /// Apple MakerNote keys 33 & 48 encoding `headroom` for legacy HDR readers (WeChat, Xiaohongshu, etc.).
+    static func makerAppleHeadroom(_ headroom: Double) -> [String: Any] {
+        let stops = max(0, min(3.0, log2(max(1.0, headroom))))
+        let m48 = stops > 2.3 ? max(0.0, (3.0 - stops) / 70.0) : (2.303 - stops) / 0.303
+        return ["33": 1.01, "48": m48]
+    }
+
+    /// Builds Apple legacy `kCGImageAuxiliaryDataTypeHDRGainMap` auxiliary info (8-bit sRGB grayscale)
+    /// so apps that don't yet parse ISO 21496-1 gain maps still recognize and render HDR.
+    static func appleGainMapAux(sdr: CIImage, hdr: CIImage, headroom: Double) -> [String: Any]? {
+        guard let k = PLKernels.appleGainMap else { return nil }
+        let e = sdr.extent
+        let w = Int(e.width), h = Int(e.height)
+        guard w > 0, h > 0,
+              let gainImg = k.apply(extent: e, roiCallback: { _, r in r }, arguments: [sdr, hdr, Float(headroom)]) else {
+            return nil
+        }
+        var bytes = Data(count: w * h)
+        bytes.withUnsafeMutableBytes { buf in
+            guard let ptr = buf.baseAddress else { return }
+            ctx.render(gainImg, toBitmap: ptr, rowBytes: w, bounds: e, format: .L8, colorSpace: nil)
+        }
+        let meta = CGImageMetadataCreateMutable()
+        CGImageMetadataRegisterNamespaceForPrefix(meta, "http://ns.apple.com/HDRGainMap/1.0/" as CFString, "HDRGainMap" as CFString, nil)
+        CGImageMetadataSetValueWithPath(meta, nil, "HDRGainMap:HDRGainMapVersion" as CFString, 131072 as CFNumber)
+        CGImageMetadataSetValueWithPath(meta, nil, "HDRGainMap:HDRGainMapHeadroom" as CFString, headroom as CFNumber)
+        return [
+            kCGImageAuxiliaryDataInfoData as String: bytes,
+            kCGImageAuxiliaryDataInfoDataDescription as String: [
+                kCGImagePropertyWidth as String: w,
+                kCGImagePropertyHeight as String: h,
+                kCGImagePropertyBytesPerRow as String: w,
+                kCGImagePropertyPixelFormat as String: kCVPixelFormatType_OneComponent8,
+            ],
+            kCGImageAuxiliaryDataInfoMetadata as String: meta,
+        ]
+    }
+
+    static func encode(sdr: CIImage, hdr: CIImage?, meta: [String: Any], quality: HEIFQuality) -> Data? {
+        let base = sdr.settingAlphaOne(in: sdr.extent).settingProperties(meta)
         let q = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        var opts: [CIImageRepresentationOption: Any] = [q: 0.95]
-        if let hdr { opts[.hdrImage] = hdr.settingAlphaOne(in: hdr.extent) }
-        guard let data = try? ctx.heif10Representation(of: sdrImg, colorSpace: p3, options: opts) else { return nil }
+        guard let hdr else {
+            return ctx.heifRepresentation(of: base, format: .RGBA8, colorSpace: p3, options: [q: quality.quality])
+        }
+
+        let extended = hdr.settingAlphaOne(in: hdr.extent)
+        let e = base.extent
+        let half = quality != .fine && e == extended.extent && e.width >= 64 && e.height >= 64
+        let target = half
+            ? CGRect(x: 0, y: 0, width: ceil(e.width / 2), height: ceil(e.height / 2))
+            : CGRect(x: 0, y: 0, width: e.width, height: e.height)
+        func sized(_ image: CIImage) -> CIImage {
+            let shifted = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            guard half else { return shifted.cropped(to: target) }
+            return shifted
+                .transformed(by: CGAffineTransform(scaleX: target.width / e.width, y: target.height / e.height))
+                .cropped(to: target)
+        }
+
+        let mapSDR = sized(base)
+        let mapHDR = sized(extended)
+        // Use Core Image to compute the ISO 21496-1 gain map and headroom, then write an 8-bit
+        // Display P3 HEIC carrying both ISO and Apple legacy gain maps (matching Apple Camera).
+        if let proxy = ctx.heifRepresentation(of: mapSDR, format: .RGBA8, colorSpace: p3,
+                                              options: [q: 0.95, .hdrImage: mapHDR]),
+           let src = CGImageSourceCreateWithData(proxy as CFData, nil),
+           let isoAux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap) as? [String: Any],
+           let headroom = CIImage(data: proxy, options: [.expandToHDR: true])?.contentHeadroom,
+           headroom > 1.01,
+           let cgBase = ctx.createCGImage(base, from: e, format: .RGBA8, colorSpace: p3) {
+            let out = NSMutableData()
+            if let dest = CGImageDestinationCreateWithData(out, UTType.heic.identifier as CFString, 1, nil) {
+                var props = meta
+                props[kCGImageDestinationLossyCompressionQuality as String] = quality.quality
+                var maker = props[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any] ?? [:]
+                for (k, v) in makerAppleHeadroom(Double(headroom)) { maker[k] = v }
+                props[kCGImagePropertyMakerAppleDictionary as String] = maker
+                CGImageDestinationAddImage(dest, cgBase, props as CFDictionary)
+                CGImageDestinationAddAuxiliaryDataInfo(dest, kCGImageAuxiliaryDataTypeISOGainMap, isoAux as CFDictionary)
+                if let appleAux = appleGainMapAux(sdr: mapSDR, hdr: mapHDR, headroom: Double(headroom)) {
+                    CGImageDestinationAddAuxiliaryDataInfo(dest, kCGImageAuxiliaryDataTypeHDRGainMap, appleAux as CFDictionary)
+                }
+                if CGImageDestinationFinalize(dest) {
+                    return out as Data
+                }
+            }
+        }
+        // Fall back to standard 8-bit HEIC with ISO gain map if dual-map assembly fails.
+        return ctx.heifRepresentation(of: base, format: .RGBA8, colorSpace: p3,
+                                      options: [q: quality.quality, .hdrImage: extended])
+    }
+
+    static func write(sdr: CIImage, hdr: CIImage?, meta: [String: Any], name: String,
+                      quality: HEIFQuality = .balanced) -> URL? {
+        guard let data = encode(sdr: sdr, hdr: hdr, meta: meta, quality: quality) else { return nil }
         let u = docs.appendingPathComponent(name + ".heic")
-        return (try? data.write(to: u)) != nil ? u : nil
+        return (try? data.write(to: u, options: .atomic)) != nil ? u : nil
     }
 
     static func aspectMatches(_ data: Data, _ want: CGFloat?) -> Bool {

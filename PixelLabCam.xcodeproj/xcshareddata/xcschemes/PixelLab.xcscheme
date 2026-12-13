@@ -30,6 +30,20 @@
             buildForAnalyzing = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "95926A26679FCB1569DAF4E4"
+               BuildableName = "PixelLabTests.xctest"
+               BlueprintName = "PixelLabTests"
+               ReferencedContainer = "container:PixelLabCam.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "DDF8DFA8D053C95EBB5B8E24"
                BuildableName = "PixelLabUITests.xctest"
                BlueprintName = "PixelLabUITests"
@@ -54,6 +68,17 @@
          </BuildableReference>
       </MacroExpansion>
       <Testables>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "95926A26679FCB1569DAF4E4"
+               BuildableName = "PixelLabTests.xctest"
+               BlueprintName = "PixelLabTests"
+               ReferencedContainer = "container:PixelLabCam.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
          <TestableReference
             skipped = "NO"
             parallelizable = "NO">

@@ -29,9 +29,33 @@ struct CameraScreen: View {
     @StateObject private var cam = CameraEngine()
     @State private var preview = LivePreview()
     @State private var dev = DevelopSettings()
+    @AppStorage("heifQuality") private var savedQuality = HEIFQuality.balanced
+    @AppStorage("hdrEnabled") private var savedHDR = true
+    @AppStorage("saveDNG") private var savedDNG = true
+    @AppStorage("keepApplePhoto") private var savedKeepApple = false
+    @AppStorage("saveToPhotos") private var savedToPhotos = true
+    @AppStorage("stackMode") private var savedStack = StackMode.auto
+    @AppStorage("mirrorFront") private var savedMirrorFront = true
+    @AppStorage("scopeWaveform") private var showWaveform = false
     @State private var param: Param? = nil
+    @State private var bins: [Float] = []
+    @State private var wave: [Float] = []
+    @State private var editing = false
+    @State private var styles = false
+    @State private var gallery = false
+    @Environment(\.scenePhase) private var phase
     @State private var sheet = false
+    private enum ViewfinderDragAxis { case ev, wb }
+
     @State private var focusPoint: CGPoint?
+    @State private var focusHideTask: Task<Void, Never>?
+    @State private var dragAxis: ViewfinderDragAxis?
+    @State private var dragStartEV: Float = 0
+    @State private var dragStartKelvin: Float = 5000
+    @State private var gestureHUD: String?
+    @State private var hudHideTask: Task<Void, Never>?
+    @State private var pinchApplied = false
+    @State private var zoomSwiped = false
     @State private var blink = false
 
     var body: some View {
@@ -45,28 +69,75 @@ struct CameraScreen: View {
                 bottom
             }
         }
+        .disabled(cam.busy)
+        .sheet(isPresented: $gallery) { PhotoLibrary() }
+        .sheet(isPresented: $styles) {
+            LookPicker(preview: preview, selection: $dev.look).presentationDetents([.medium, .large])
+        }
+        .onChange(of: phase, initial: true) { _, v in UIApplication.shared.isIdleTimerDisabled = v == .active && !gallery }
+        .onChange(of: gallery) { _, open in UIApplication.shared.isIdleTimerDisabled = !open && phase == .active }
         .sheet(isPresented: $sheet) { SettingsSheet(cam: cam, dev: $dev).presentationDetents([.medium, .large]) }
         .task {
+            guard !cam.started else { return }
+            dev.heifQuality = savedQuality
+            dev.hdr = savedHDR
+            dev.saveDNG = savedDNG
+            dev.keepApplePhoto = savedKeepApple
+            dev.saveToPhotos = savedToPhotos
+            cam.stack = savedStack
+            cam.mirrorFront = savedMirrorFront
             cam.onDeviceChange = { [preview] d in preview.updateConnection(device: d) }
-            preview.attach(to: cam.session)
-            preview.onClip = { v in Task { @MainActor in cam.liveClip = v } }
+            if !cam.session.outputs.contains(preview.output) { preview.attach(to: cam.session) }
+            preview.onScope = { v, histogram, waveform in
+                Task { @MainActor in
+                    cam.liveClip = v
+                    bins = histogram
+                    wave = waveform
+                }
+            }
             // Warm every GR cube and its Core Image kernel off the main thread.
             Task.detached(priority: .utility) { [preview] in preview.warm(GRLooks.shared.entries.map { .gr($0.id) }) }
+            // Load the latest saved photo thumbnail for the gallery button on launch.
+            Task.detached(priority: .utility) {
+                let thumb = Shot.list().first?.image(160)
+                await MainActor.run { if cam.lastThumb == nil { cam.lastThumb = thumb } }
+            }
             await cam.start()
             if cam.demo { loadDemo() }
-            preview.look = dev.look
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["PL_TEST_LOCAL"] == "1" { dev.saveToPhotos = false }
+            #endif
+            updatePreview()
             cam.develop = dev
         }
-        .onChange(of: dev) { _, v in cam.develop = v }
-        .onChange(of: dev.look) { _, l in preview.look = l }
+        .onChange(of: dev.outputQuality) { _, value in savedQuality = value }
+        .onChange(of: dev.hdr) { _, value in savedHDR = value }
+        .onChange(of: dev.saveDNG) { _, value in savedDNG = value }
+        .onChange(of: dev.keepApplePhoto) { _, value in savedKeepApple = value }
+        .onChange(of: dev.saveToPhotos) { _, value in savedToPhotos = value }
+        .onChange(of: cam.stack) { _, value in savedStack = value }
+        .onChange(of: cam.mirrorFront) { _, value in savedMirrorFront = value }
+        .onChange(of: dev) { _, v in cam.develop = v; updatePreview() }
+        .onChange(of: cam.lens) { _, _ in updatePreview() }
         .onChange(of: cam.toast) { _, v in
             guard v != nil else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { if cam.toast == v { cam.toast = nil } }
         }
-        .onChange(of: cam.pipeline) { _, p in if !p.developsInApp, param?.isDevelop == true { param = nil } }
+        .onChange(of: cam.pipeline) { _, p in
+            updatePreview()
+            if !p.isRAW {
+                editing = false
+                if param?.isDevelop == true { param = nil }
+            }
+        }
         .animation(.snappy(duration: 0.22), value: param)
         .animation(.snappy(duration: 0.3), value: cam.frontFrame)
         .animation(.snappy(duration: 0.3), value: cam.lens)
+        .animation(.snappy(duration: 0.25), value: cam.uiRotation)
+    }
+
+    private func updatePreview() {
+        preview.update(dev, pipeline: cam.pipeline, lens: cam.lens)
     }
 
     private func loadDemo() {
@@ -74,7 +145,7 @@ struct CameraScreen: View {
         let env = ProcessInfo.processInfo.environment
         if env["PL_DEMO_FRONT"] != nil { cam.select(cam.frontLens) }
         if env["PL_DEMO_LANDSCAPE"] != nil { cam.toggleFrontFrame() }
-        if let p = env["PL_DEMO_PARAM"], let pp = Param(rawValue: p) { param = pp }
+        if let p = env["PL_DEMO_PARAM"], let pp = Param(rawValue: p) { param = pp; editing = pp.isDevelop }
         if env["PL_DEMO_SYSTEM"] != nil { cam.pipeline = .system; dev.hdr = false }
         if let l = env["PL_DEMO_LOOK"] { dev.look = .gr(l) }
         if env["PL_DEMO_BENCH"] != nil {
@@ -83,7 +154,7 @@ struct CameraScreen: View {
         }
     }
 
-    // MARK: Top: pipeline · HDR · look, then settings
+    // MARK: Top: pipeline · HDR, then status indicators
 
     private var topBar: some View {
         HStack(spacing: 6) {
@@ -97,24 +168,21 @@ struct CameraScreen: View {
 
             Button { dev.hdr.toggle() } label: { chip("HDR", on: dev.hdr, tint: .yellow, strike: !dev.hdr) }
 
-            Menu {
-                Button { dev.look = .natural } label: { Label("自然", systemImage: dev.look == .natural ? "checkmark" : "") }
-                Section("理光 GR · GR Color Engine by callmeSeva") {
-                    ForEach(GRLooks.shared.entries, id: \.id) { e in
-                        Button { dev.look = .gr(e.id) } label: { Label(GRLooks.shared.label(e.id), systemImage: dev.look == .gr(e.id) ? "checkmark" : "") }
-                    }
-                }
-            } label: { chip(dev.look.label, on: dev.look != .natural, tint: .orange) }
-
             Spacer()
+            if dev.keepApplePhoto && cam.pipeline.isRAW {
+                Text("对照")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(.yellow)
+                    .padding(.horizontal, 6).frame(height: 20)
+                    .background(Capsule().fill(.yellow.opacity(0.16)))
+                    .overlay(Capsule().stroke(.yellow.opacity(0.45), lineWidth: 0.75))
+            }
             if cam.liveClip > 0.002 && cam.pipeline == .raw {
-                Image(systemName: "sun.max.fill").font(.system(size: 13)).foregroundStyle(.orange)
+                Image(systemName: "sun.max.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.orange)
+                    .rotationEffect(.degrees(cam.uiRotation))
             }
-            Button { sheet = true } label: {
-                Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).frame(width: 34, height: 34)
-            }
-            .foregroundStyle(.white)
-            .rotationEffect(.degrees(cam.uiRotation))
         }
     }
 
@@ -126,26 +194,67 @@ struct CameraScreen: View {
             .foregroundStyle(on ? .black : .white.opacity(0.85))
             .padding(.horizontal, 9).frame(height: 24)
             .background { if on { Capsule().fill(tint) } else { Capsule().stroke(.white.opacity(0.4), lineWidth: 1) } }
-            .rotationEffect(.degrees(cam.uiRotation))
     }
 
     // MARK: Viewfinder with zoom control inside
+
+    private func scheduleFocusDismiss(delay: Double) {
+        focusHideTask?.cancel()
+        focusHideTask = Task {
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { focusPoint = nil }
+        }
+    }
+
+    private func showHUD(_ text: String, autoHide: Bool = false) {
+        hudHideTask?.cancel()
+        gestureHUD = text
+        guard autoHide else { return }
+        hudHideTask = Task {
+            try? await Task.sleep(for: .seconds(0.8))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { gestureHUD = nil }
+        }
+    }
 
     private var viewfinder: some View {
         PreviewSurface(preview: preview) { p, size in
             focusPoint = p
             cam.focus(at: devicePoint(p, in: size))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { if focusPoint == p { focusPoint = nil } }
+            scheduleFocusDismiss(delay: 3.0)
         }
         .aspectRatio(cam.viewfinderAspect, contentMode: .fit)
         .overlay { if blink { Color.black } }
         .overlay(alignment: .topLeading) {
             if let p = focusPoint {
-                Rectangle().stroke(.yellow, lineWidth: 1).frame(width: 64, height: 64).position(p).allowsHitTesting(false)
+                ZStack {
+                    Rectangle().stroke(.yellow, lineWidth: 1.25).frame(width: 64, height: 64)
+                    Image(systemName: "sun.max.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(dragAxis == .ev ? .yellow : .yellow.opacity(0.7))
+                        .offset(x: 42, y: 0)
+                    Text("WB")
+                        .font(.system(size: 8, weight: .bold, design: .rounded))
+                        .foregroundStyle(dragAxis == .wb ? .yellow : .yellow.opacity(0.7))
+                        .offset(x: 0, y: 40)
+                }
+                .rotationEffect(.degrees(cam.uiRotation))
+                .position(p)
+                .allowsHitTesting(false)
             }
         }
         .overlay(alignment: .top) {
-            if let t = cam.toast {
+            if let hud = gestureHUD {
+                Text(hud)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.yellow)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.72), in: Capsule())
+                    .overlay(Capsule().stroke(.yellow.opacity(0.4), lineWidth: 0.75))
+                    .padding(.top, 10)
+                    .transition(.opacity)
+            } else if let t = cam.toast {
                 Text(t).font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .background(.black.opacity(0.6), in: Capsule())
@@ -153,6 +262,58 @@ struct CameraScreen: View {
             }
         }
         .overlay(alignment: .bottom) { zoomControl.padding(.bottom, 14) }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { v in
+                    guard focusPoint != nil else { return }
+                    focusHideTask?.cancel()
+                    if dragAxis == nil {
+                        if abs(v.translation.height) >= abs(v.translation.width) {
+                            dragAxis = .ev
+                            dragStartEV = cam.ev
+                        } else {
+                            dragAxis = .wb
+                            dragStartKelvin = cam.kelvin ?? cam.liveKelvin
+                        }
+                    }
+                    switch dragAxis {
+                    case .ev:
+                        let delta = Float(-v.translation.height) / 110
+                        let next = ((dragStartEV + delta).clamped(to: cam.evRange) * 10).rounded() / 10
+                        if abs(next - cam.ev) >= 0.05 { cam.ev = next }
+                        showHUD(String(format: "EV %+.1f", cam.ev))
+                    case .wb:
+                        let delta = Float(v.translation.width) * 10
+                        let next = (((dragStartKelvin + delta) / 100).rounded() * 100).clamped(to: 2500...10000)
+                        if cam.kelvin != next { cam.kelvin = next }
+                        showHUD("WB \(Int(next))K")
+                    case nil:
+                        break
+                    }
+                }
+                .onEnded { _ in
+                    guard dragAxis != nil else { return }
+                    if let hud = gestureHUD { showHUD(hud, autoHide: true) }
+                    dragAxis = nil
+                    scheduleFocusDismiss(delay: 2.0)
+                }
+        )
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onChanged { v in
+                    guard !cam.lens.isFront, !pinchApplied else { return }
+                    if v.magnification > 1.22 && cam.lens != .back2x {
+                        pinchApplied = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        cam.select(.back2x)
+                    } else if v.magnification < 0.82 && cam.lens != .back1x {
+                        pinchApplied = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        cam.select(.back1x)
+                    }
+                }
+                .onEnded { _ in pinchApplied = false }
+        )
         .frame(maxWidth: .infinity)
     }
 
@@ -171,12 +332,35 @@ struct CameraScreen: View {
                     zoomDot(selected: cam.lens == l) { cam.select(l) } label: {
                         Text(cam.lens == l ? l.label : l.label.replacingOccurrences(of: "×", with: ""))
                             .font(.system(size: 12, weight: .bold, design: .rounded))
-                    }
+                    }.accessibilityIdentifier("zoom-" + l.id)
                 }
             }
         }
         .padding(4)
         .background(.black.opacity(0.35), in: Capsule())
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { v in
+                    guard !zoomSwiped, abs(v.translation.width) > 16 else { return }
+                    let goRight = v.translation.width > 0
+                    if cam.lens.isFront {
+                        let target: FrontFrame = goRight ? .landscape : .portrait
+                        if cam.frontFrame != target {
+                            zoomSwiped = true
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            cam.toggleFrontFrame()
+                        }
+                    } else {
+                        let target: Lens = goRight ? .back2x : .back1x
+                        if cam.lens != target {
+                            zoomSwiped = true
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            cam.select(target)
+                        }
+                    }
+                }
+                .onEnded { _ in zoomSwiped = false }
+        )
     }
 
     private func zoomDot<L: View>(selected: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> L) -> some View {
@@ -192,10 +376,21 @@ struct CameraScreen: View {
     // MARK: Bottom: dial, parameter row, shutter
 
     private var bottom: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 4) {
             dialArea.frame(height: 76)
             paramRow
-            shutterRow.padding(.top, 4)
+            shutterRow
+                .padding(.top, 4)
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 24)
+                        .onEnded { v in
+                            if v.translation.height < -32 && abs(v.translation.height) > abs(v.translation.width) * 1.3 {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                sheet = true
+                            }
+                        }
+                )
         }
         .padding(.bottom, 8)
     }
@@ -204,90 +399,194 @@ struct CameraScreen: View {
         if let p = param {
             VStack(spacing: 0) {
                 HStack {
-                    Text(paramTitle(p)).font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
-                    Text(paramValue(p)).font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    Text(paramTitle(p)).font(.system(size: 13)).foregroundStyle(.white.opacity(0.55))
+                    Text(paramValue(p)).font(.system(size: 14, weight: .semibold, design: .monospaced))
                         .foregroundStyle(isManual(p) ? .yellow : .white)
                     Spacer()
-                    Button(isManual(p) ? "自动" : "自动") { setAuto(p) }
-                        .font(.system(size: 11, weight: .semibold))
+                    if p == .nr && dev.adaptive {
+                        Text("自动 · ISO " + paramValue(.iso) + " → " + String(Int((dev.noise(iso: cam.liveISO) * 100).rounded())))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Button(p.isDevelop ? "重置" : "自动") { setAuto(p) }
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(isManual(p) ? .yellow : .white.opacity(0.3))
                         .disabled(!isManual(p))
                 }
                 .padding(.horizontal, 22)
                 DialRuler(spec: spec(p), tick: tick(p), active: isManual(p)) { setTick(p, $0) }
                     .id(p)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("ruler")
+                    .accessibilityLabel(paramTitle(p))
+                    .accessibilityValue(paramValue(p))
+                    .accessibilityAdjustableAction { direction in
+                        let delta = direction == .increment ? 1 : -1
+                        setTick(p, min(spec(p).steps, max(0, tick(p) + delta)))
+                    }
             }
             .transition(.opacity)
         } else {
-            Color.clear
+            HStack(spacing: 14) {
+                if !bins.isEmpty {
+                    ZStack(alignment: .topLeading) {
+                        if showWaveform && wave.count == LivePreview.waveCols * LivePreview.waveRows {
+                            Canvas { context, size in
+                                // Subtle 25 / 50 / 75% luma reference guides.
+                                for frac in [0.25, 0.5, 0.75] {
+                                    let y = size.height * (1 - frac)
+                                    var path = Path()
+                                    path.move(to: CGPoint(x: 0, y: y))
+                                    path.addLine(to: CGPoint(x: size.width, y: y))
+                                    context.stroke(path, with: .color(.white.opacity(0.10)), lineWidth: 0.5)
+                                }
+                                let cols = LivePreview.waveCols, rows = LivePreview.waveRows
+                                let cw = size.width / CGFloat(cols)
+                                let ch = size.height / CGFloat(rows)
+                                for col in 0..<cols {
+                                    let base = col * rows
+                                    for r in 0..<rows {
+                                        let v = wave[base + r]
+                                        guard v > 0.04 else { continue }
+                                        let rect = CGRect(x: CGFloat(col) * cw, y: size.height - CGFloat(r + 1) * ch, width: max(1, cw), height: max(1, ch))
+                                        let hot = r >= rows - 2 && cam.liveClip > 0.002
+                                        context.fill(Path(rect), with: .color(hot ? .orange.opacity(Double(v)) : .white.opacity(Double(v) * 0.9)))
+                                    }
+                                }
+                            }
+                            .accessibilityLabel("取景亮度波形图")
+                        } else {
+                            Canvas { context, size in
+                                let width = size.width / CGFloat(bins.count)
+                                for (i, bin) in bins.enumerated() {
+                                    let h = size.height * CGFloat(bin)
+                                    let rect = CGRect(x: CGFloat(i) * width, y: size.height - h, width: max(1, width - 0.6), height: h)
+                                    context.fill(Path(rect), with: .color(i > 61 && cam.liveClip > 0.002 ? .orange : .white.opacity(0.72)))
+                                }
+                            }
+                            .accessibilityLabel("取景亮度直方图")
+                        }
+                        Text(showWaveform ? "WAVE" : "HIST")
+                            .font(.system(size: 8, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.45))
+                            .padding(.top, 1)
+                    }
+                    .frame(height: 40)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showWaveform.toggle()
+                    }
+                }
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("ISO " + paramValue(.iso) + "   " + paramValue(.shutter) + " s")
+                    Text(paramValue(.wb) + "   EV " + paramValue(.ev)).foregroundStyle(.secondary)
+                }
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .lineLimit(1).minimumScaleFactor(0.75)
+            }.padding(.horizontal, 22)
         }
     }
 
-    /// Fixed-width cells so every label sits on the same grid.
     private var paramRow: some View {
-        let items: [Param?] = Param.capture + (cam.pipeline.developsInApp ? [nil] + Param.develop : [])
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, p in
-                    if let p { paramCell(p) } else { Rectangle().fill(.white.opacity(0.2)).frame(width: 1, height: 22).padding(.horizontal, 6) }
+        HStack(spacing: 2) {
+            if cam.pipeline.isRAW {
+                Button {
+                    param = nil
+                    editing.toggle()
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: editing ? "slider.horizontal.3" : "camera")
+                        Text(editing ? "冲洗" : "拍摄").font(.caption.bold())
+                    }.foregroundStyle(.yellow).frame(width: 46, height: 46)
+                        .background(.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                 }
+                .accessibilityLabel(editing ? "切换至拍摄参数" : "切换至冲洗参数")
+                .accessibilityIdentifier("parameterGroup")
             }
-            .padding(.horizontal, 12)
-        }
-        .scrollBounceBehavior(.basedOnSize)
+            ForEach(editing ? Param.develop : Param.capture) { p in
+                paramCell(p).accessibilityIdentifier("param-" + p.rawValue)
+            }
+        }.padding(.horizontal, 8)
     }
 
     private func paramCell(_ p: Param) -> some View {
         let sel = param == p, manual = isManual(p)
         return Button { param = sel ? nil : p } label: {
             VStack(spacing: 3) {
-                Text(p.short).font(.system(size: 11, weight: .semibold))
-                Text(paramValue(p)).font(.system(size: 10, weight: .regular, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
+                Text(p.short).font(.system(size: 13, weight: .semibold))
+                Text(paramValue(p)).font(.system(size: 12, weight: .regular, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
             }
             .foregroundStyle(sel || manual ? .yellow : .white)
             .opacity(sel || manual ? 1 : 0.8)
-            .frame(width: 52, height: 36)
+            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
             .background { if sel { RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.1)) } }
-            .rotationEffect(.degrees(cam.uiRotation))
         }
     }
 
     private var shutterRow: some View {
-        HStack {
-            Group {
+        let styled = dev.look != .natural
+        return HStack(spacing: 0) {
+            Button { gallery = true } label: {
                 if let t = cam.lastThumb { Image(uiImage: t).resizable().scaledToFill() }
-                else { Color.white.opacity(0.08) }
+                else { Color.white.opacity(0.08).overlay(Image(systemName: "photo.on.rectangle").foregroundStyle(.white)) }
             }
-            .frame(width: 48, height: 48)
+            .frame(width: 44, height: 44)
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .accessibilityLabel("照片与冲洗").accessibilityIdentifier("library")
             .rotationEffect(.degrees(cam.uiRotation))
-            .frame(width: 60)
 
             Spacer()
-            Button {
-                withAnimation(.easeOut(duration: 0.06)) { blink = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { withAnimation { blink = false } }
-                cam.capture()
-            } label: {
-                ZStack {
-                    Circle().stroke(.white, lineWidth: 3).frame(width: 74, height: 74)
-                    Circle().fill(.white).frame(width: 62, height: 62)
-                    if cam.busy { ProgressView().tint(.black) }
-                }
-            }
-            .disabled(cam.busy)
-            Spacer()
 
-            Button { cam.flipCamera() } label: {
-                Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 18, weight: .semibold))
-                    .frame(width: 48, height: 48)
+            Button { sheet = true } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 40, height: 40)
                     .background(Circle().fill(.white.opacity(0.12)))
                     .rotationEffect(.degrees(cam.uiRotation))
             }
             .foregroundStyle(.white)
-            .frame(width: 60)
+            .accessibilityLabel("设置").accessibilityIdentifier("settings")
+
+            Spacer()
+
+            Button {
+                withAnimation(.easeOut(duration: 0.06)) { blink = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { withAnimation { blink = false } }
+                cam.develop = dev
+                cam.capture()
+            } label: {
+                ZStack {
+                    Circle().stroke(.white, lineWidth: 3).frame(width: 72, height: 72)
+                    Circle().fill(.white).frame(width: 60, height: 60)
+                    if cam.busy { ProgressView().tint(.black) }
+                }
+            }
+            .accessibilityLabel("快门").accessibilityIdentifier("shutter").disabled(cam.busy)
+
+            Spacer()
+
+            Button { styles = true } label: {
+                Image(systemName: styled ? "cube.fill" : "cube")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(styled ? .yellow.opacity(0.2) : .white.opacity(0.12)))
+                    .overlay(Circle().stroke(styled ? .yellow.opacity(0.7) : .clear, lineWidth: 1))
+                    .rotationEffect(.degrees(cam.uiRotation))
+            }
+            .foregroundStyle(styled ? .yellow : .white)
+            .accessibilityLabel(dev.look.label).accessibilityIdentifier("styles")
+
+            Spacer()
+
+            Button { cam.flipCamera() } label: {
+                Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 17, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(.white.opacity(0.12)))
+                    .rotationEffect(.degrees(cam.uiRotation))
+            }
+            .foregroundStyle(.white)
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 18)
     }
 
     // MARK: Parameters on a common tick grid
@@ -413,6 +712,9 @@ struct CameraScreen: View {
 
     private func devicePoint(_ p: CGPoint, in size: CGSize) -> CGPoint {
         var x = p.x / size.width, y = p.y / size.height
+        let zoom = cam.pipeline.previewZoom(cam.lens)
+        x = 0.5 + (x - 0.5) / zoom
+        y = 0.5 + (y - 0.5) / zoom
         let a = cam.device?.uprightAngle(for: .portrait) ?? 90
         if cam.lens.isFront { x = 1 - x }
         switch Int(a) {
@@ -453,86 +755,111 @@ func shutterText(_ s: Double) -> String {
 // MARK: - Settings sheet: everything that is not touched per shot
 
 struct SettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var cam: CameraEngine
     @Binding var dev: DevelopSettings
+    @State private var showAdvanced = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    ForEach(Pipeline.allCases) { p in
-                        Button { cam.pipeline = p } label: {
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(p.title).foregroundStyle(.primary)
-                                    Text(p.detail).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if cam.pipeline == p { Image(systemName: "checkmark").foregroundStyle(.yellow) }
-                            }
+                    Picker("成像管线", selection: $cam.pipeline) {
+                        ForEach(Pipeline.allCases.filter { cam.available.contains($0) }) { p in
+                            Text(p.title).tag(p)
                         }
-                        .disabled(!cam.available.contains(p))
                     }
-                } header: { Text("成像管线") } footer: {
-                    Text("当前镜头：" + cam.available.map(\.title).sorted().joined(separator: " / "))
+                    if cam.pipeline == .raw {
+                        Picker("高光堆栈", selection: $cam.stack) {
+                            ForEach(StackMode.allCases) { Text($0.title).tag($0) }
+                        }
+                        .disabled(cam.maxBracket < 2)
+                    }
+                    Toggle("前置自拍镜像", isOn: $cam.mirrorFront)
+                } header: {
+                    Text("拍摄")
+                } footer: {
+                    if cam.pipeline == .raw && cam.maxBracket >= 2 {
+                        Text("\(cam.pipeline.detail)。高光堆栈会在亮部溢出时自动加拍欠曝帧并在线性空间合成，请保持手持稳定。")
+                    } else {
+                        Text(cam.pipeline.detail)
+                    }
                 }
 
                 Section {
-                    Toggle("HDR", isOn: $dev.hdr)
-                    if dev.hdr {
-                        VStack(alignment: .leading) {
-                            HStack { Text("高光余量"); Spacer(); Text(String(format: "%.1f", dev.hdrAmount)).foregroundStyle(.secondary) }
-                            Slider(value: $dev.hdrAmount, in: 0.3...2, step: 0.1)
-                        }
+                    Toggle("HDR 输出", isOn: $dev.hdr)
+                    if dev.hdr && cam.pipeline.isRAW {
+                        HDRControl(settings: $dev)
                     }
-                } header: { Text("输出") } footer: {
-                    Text(dev.hdr ? "一个 HEIF：SDR 底图 + HDR 增益图。iPhone、Mac 显示 HDR，其他设备显示 SDR。"
-                                 : "一个 10-bit SDR HEIF。RAW 的高光会柔和压缩，不会直接截断。")
-                }
-
-                if cam.pipeline == .raw {
-                    Section {
-                        Picker("高光堆栈", selection: $cam.stack) { ForEach(StackMode.allCases) { Text($0.title).tag($0) } }
-                    } footer: {
-                        Text(cam.maxBracket >= 2 ? "包围曝光后在 RAW 线性空间合成，恢复过曝高光。「自动」只在取景框检测到溢出时加拍。" : "当前镜头不支持包围曝光。")
+                    if cam.pipeline.isRAW || dev.look != .natural || dev.grain > 0 {
+                        HEIFControl(settings: $dev)
                     }
+                } header: {
+                    Text("输出与画质")
+                } footer: {
+                    Text(dev.hdr
+                         ? "输出 8-bit Display P3 HEIF，同时写入 ISO 21496-1 与 Apple 传统双增益图，兼容相册、微信与小红书。"
+                         : "输出 8-bit Display P3 SDR HEIF。RAW 高光会柔和压缩，不附加增益图。")
                 }
 
                 if cam.pipeline.isRAW {
-                    Section("RAW 冲洗") {
-                        Toggle("镜头畸变校正", isOn: $dev.lensCorrection)
-                        VStack(alignment: .leading) {
-                            HStack { Text("色彩降噪"); Spacer(); Text("\(Int(dev.colorNR * 100))").foregroundStyle(.secondary) }
-                            Slider(value: $dev.colorNR, in: 0...1, step: 0.05)
+                    Section {
+                        HighlightControls(settings: $dev, front: cam.lens.isFront)
+                        Toggle("自适应降噪与高光保护", isOn: $dev.adaptive)
+                        DisclosureGroup("高级选项", isExpanded: $showAdvanced) {
+                            Toggle("镜头畸变校正", isOn: $dev.lensCorrection)
+                            PLSliderRow(
+                                title: "色彩降噪",
+                                value: $dev.colorNR,
+                                range: 0...1,
+                                step: 0.05,
+                                format: { "\(Int(($0 * 100).rounded()))" }
+                            )
+                            Button("恢复默认冲洗参数", role: .destructive) {
+                                let k = DevelopSettings()
+                                dev.exposure = k.exposure; dev.saturation = k.saturation; dev.contrast = k.contrast
+                                dev.sharpness = k.sharpness; dev.luminanceNR = k.luminanceNR; dev.colorNR = k.colorNR
+                                dev.adaptive = k.adaptive; dev.highlights = k.highlights; dev.defringe = k.defringe
+                                dev.portraitFill = k.portraitFill; dev.lensCorrection = k.lensCorrection
+                            }
+                            .tint(.orange)
                         }
-                        Button("恢复默认冲洗参数") {
-                            let k = DevelopSettings()
-                            dev.exposure = k.exposure; dev.saturation = k.saturation; dev.contrast = k.contrast
-                            dev.sharpness = k.sharpness; dev.luminanceNR = k.luminanceNR; dev.colorNR = k.colorNR
-                        }
+                    } header: {
+                        Text("RAW 冲洗")
                     }
-                }
-
-                Section("前置") {
-                    Picker("画幅", selection: Binding(get: { cam.frontFrame }, set: { if $0 != cam.frontFrame { cam.toggleFrontFrame() } })) {
-                        Text("竖向 3:4").tag(FrontFrame.portrait)
-                        Text("横向 4:3").tag(FrontFrame.landscape)
-                    }
-                    Toggle("镜像", isOn: $cam.mirrorFront)
-                }
-
-                Section("保存") {
-                    Toggle("同时保存 DNG", isOn: $dev.saveDNG).disabled(!cam.pipeline.isRAW)
-                    Toggle("同时保存系统处理版", isOn: $dev.keepApplePhoto).disabled(!cam.pipeline.isRAW)
-                    Toggle("存入相册", isOn: $dev.saveToPhotos)
                 }
 
                 Section {
-                    Text("GR 风格基于 GR Color Engine by callmeSeva（callmeseva.cc/recipelab），PolyForm Noncommercial 1.0.0").font(.caption).foregroundStyle(.secondary)
+                    Toggle("存入系统相册", isOn: $dev.saveToPhotos)
+                    if cam.pipeline.isRAW {
+                        Toggle("保留原始 DNG", isOn: $dev.saveDNG)
+                        Toggle(isOn: $dev.keepApplePhoto) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("同时保存系统对照图")
+                                Text("同步保存 Apple ISP 成片，便于画质与色彩标定")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("存储与采集")
+                } footer: {
+                    Text("PixelLab · GR 风格基于 GR Color Engine by callmeSeva（PolyForm Noncommercial 1.0.0）")
                 }
             }
-            .navigationTitle("PixelLab")
+            .scrollContentBackground(.hidden)
+            .background(Color.black)
+            .tint(.yellow)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }.fontWeight(.semibold)
+                }
+            }
+            .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
         }
+        .preferredColorScheme(.dark)
+        .tint(.yellow)
     }
 }

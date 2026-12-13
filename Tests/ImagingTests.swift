@@ -1,0 +1,359 @@
+import XCTest
+import simd
+import CoreImage
+@testable import PixelLab
+
+final class ImagingTests: XCTestCase {
+    func testZoomAndCrop() {
+        let img = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 3024, height: 4032))
+        for pipe in Pipeline.allCases {
+            for lens in Lens.back {
+                XCTAssertEqual(pipe.hardwareZoom(lens) * pipe.previewZoom(lens), lens.cropZoom)
+                if pipe.isRAW { XCTAssertEqual(pipe.hardwareZoom(lens), 1) }
+            }
+        }
+        XCTAssertEqual(Developer.cropTo(img, zoom: 2, aspect: nil).extent, CGRect(x: 0, y: 0, width: 1512, height: 2016))
+        XCTAssertEqual(Developer.cropTo(img, zoom: 1, aspect: 4/3).extent.height, 2268)
+    }
+    func testNoiseAndRecipe() throws {
+        var d = DevelopSettings()
+        XCTAssertEqual(d.noise(iso: 400), 0.1, accuracy: 0.001)
+        XCTAssertLessThan(d.noise(iso: 100), d.noise(iso: 1600))
+        d.adaptive = false
+        XCTAssertEqual(d.noise(iso: 6400), d.luminanceNR)
+        d.look = .gr("negative-film")
+        let job = CaptureJob(pipeline: .raw, lens: .back2x, develop: d, mirrored: false, crop: nil)
+        job.rawFrames = [(Data(), 4), (Data(), 1)]
+        let copy = try JSONDecoder().decode(Recipe.self, from: JSONEncoder().encode(Recipe(job)))
+        XCTAssertEqual(copy.settings, d)
+        XCTAssertEqual(copy.exposures, [4,1])
+        XCTAssertEqual(copy.zoom, 2)
+    }
+    func testKernelsAndLooks() throws {
+        XCTAssertNotNil(PLKernels.finish)
+        XCTAssertNotNil(PLKernels.merge)
+        XCTAssertNotNil(PLKernels.carry)
+        XCTAssertEqual(Look.choices.count, 13)
+        for entry in GRLooks.shared.entries { XCTAssertNotNil(GRLooks.shared.cube(entry.id)) }
+        let img = CIImage(color: CIColor(red: 0.4, green: 0.4, blue: 0.4)).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        var d = DevelopSettings()
+        d.sharpness = 0.5
+        let result = Developer.finish(img, d)
+        var pixel = [Float](repeating: 0, count: 4)
+        Developer.ctx.render(result, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 12, y: 12, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+        XCTAssertGreaterThan(pixel[0], 0.01)
+        XCTAssertEqual(pixel[0], pixel[1], accuracy: 0.002)
+        XCTAssertEqual(pixel[1], pixel[2], accuracy: 0.002)
+    }
+    func testNaturalTone() throws {
+        XCTAssertNotNil(PLKernels.tone)
+        func value(_ image: CIImage) -> Float {
+            var p = [Float](repeating: 0, count: 4)
+            Developer.ctx.render(image, toBitmap: &p, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+            return p[1]
+        }
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        for exposure in [0.18, 0.8, 6.0, 0.0] {
+            var prevSDR: Float = 0, prevHDR: Float = 0
+            for luma: CGFloat in [0, 0.01, 0.03, 0.05, 0.1, 0.18, 0.27, 0.34, 0.45, 0.55, 0.65, 0.72, 0.9, 1, 1.3, 2, 4, 8, 16] {
+                let color = try XCTUnwrap(CIColor(red: luma, green: luma, blue: luma, alpha: 1, colorSpace: space))
+                let src = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+                let pair = try XCTUnwrap(Developer.naturalTone(src, exposure: exposure, peak: 4.8))
+                let low = try XCTUnwrap(Developer.naturalTone(src, exposure: exposure, peak: 1.5))
+                let s = value(pair.sdr), h = value(pair.hdr)
+                XCTAssertGreaterThanOrEqual(s, prevSDR)
+                XCTAssertGreaterThanOrEqual(h, prevHDR)
+                XCTAssertLessThanOrEqual(s, 1.001)
+                XCTAssertLessThanOrEqual(h, 4.805)
+                XCTAssertGreaterThanOrEqual(h, s - 0.001)
+                XCTAssertEqual(value(low.sdr), s, accuracy: 0.001)
+                XCTAssertLessThanOrEqual(value(low.hdr), 1.501)
+                prevSDR = s
+                prevHDR = h
+            }
+            XCTAssertGreaterThan(prevHDR, 3.2)
+        }
+    }
+
+    func testLegacyHDRSettings() throws {
+        let settings = DevelopSettings()
+        XCTAssertEqual(settings.hdrPeak, 4.8)
+        var data = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        data.removeValue(forKey: "hdrPeak")
+        data.removeValue(forKey: "highlights")
+        data.removeValue(forKey: "defringe")
+        let old = try JSONDecoder().decode(DevelopSettings.self, from: JSONSerialization.data(withJSONObject: data))
+        XCTAssertNil(old.hdrPeak)
+        XCTAssertNil(old.highlights)
+        XCTAssertNil(old.defringe)
+        XCTAssertEqual(old.hdrAmount, 1)
+    }
+
+    func testDarkBracketEdge() throws {
+        let merge = LinearMerge()
+        let box = CGRect(x: 0, y: 0, width: 8, height: 8)
+        merge.inputImage = CIImage(color: .white).cropped(to: box)
+        merge.stages = [.init(image: CIImage(color: .black).cropped(to: box), clip: CIVector(x: 1, y: 1, z: 1))]
+        let output = try XCTUnwrap(merge.outputImage)
+        var px = [Float](repeating: 0, count: 4)
+        Developer.ctx.render(output, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 2, y: 2, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+        XCTAssertEqual(px[1], 1, accuracy: 0.002)
+    }
+
+    func testHighlightShoulder() throws {
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        func output(_ value: CGFloat, _ setting: Float) throws -> [Float] {
+            let color = try XCTUnwrap(CIColor(red: value, green: value, blue: value, alpha: 1, colorSpace: space))
+            let src = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+            let pair = try XCTUnwrap(Developer.naturalTone(src, exposure: 1.34, peak: 4.8, highlights: setting))
+            return [pair.sdr, pair.hdr].map { image in
+                var px = [Float](repeating: 0, count: 4)
+                Developer.ctx.render(image, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+                return px[1]
+            }
+        }
+        let unprotected = try output(4.8, 0)
+        let protected = try output(4.8, 0.75)
+        let wall = try output(2.5, 0.75)
+        for i in 0...1 {
+            XCTAssertEqual(try output(0.18, 0)[i], try output(0.18, 1)[i], accuracy: 0.001)
+            XCTAssertLessThan(protected[i], unprotected[i])
+            XCTAssertGreaterThan(protected[i], wall[i])
+        }
+    }
+
+    func testAutomaticDefringe() throws {
+        XCTAssertNotNil(PLKernels.defringe)
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        func filtered(_ color: SIMD3<Float>, flat: Bool) -> SIMD3<Float> {
+            var pixels = [Float]()
+            for _ in 0..<16 {
+                for x in 0..<32 {
+                    let c = flat || x == 16 ? color : SIMD3<Float>(repeating: x < 16 ? 0.05 : 0.95)
+                    pixels += [c.x,c.y,c.z,1]
+                }
+            }
+            let src = CIImage(bitmapData: pixels.withUnsafeBytes { Data($0) }, bytesPerRow: 32*16,
+                              size: CGSize(width: 32, height: 16), format: .RGBAf, colorSpace: space)
+            let result = Developer.removeFringes(src)
+            XCTAssertEqual(src.extent, result.extent)
+            var px = [Float](repeating: 0, count: 4)
+            Developer.ctx.render(result, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 16, y: 8, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+            return SIMD3(px[0],px[1],px[2])
+        }
+        let w = SIMD3<Float>(0.229,0.6917,0.0793)
+        for c in [SIMD3<Float>(0.66,0.32,0.64), SIMD3<Float>(0.27,0.56,0.56), SIMD3<Float>(0.3,0.6,0.3)] {
+            let v = filtered(c, flat: false)
+            XCTAssertLessThan(v.max() - v.min(), 0.09)
+            XCTAssertEqual(simd_dot(v,w), simd_dot(c,w), accuracy: 0.001)
+            XCTAssertLessThan(simd_distance(filtered(c, flat: true),c), 0.002)
+        }
+        let violet = SIMD3<Float>(0.75,0.02,0.86)
+        XCTAssertLessThan(simd_distance(filtered(violet, flat: false),violet),0.002)
+    }
+
+    func testHistogramZoom() throws {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 128, 128, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nil, &buffer)
+        let pb = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(pb, [])
+        let ptr = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pb, 0))
+        for y in 0..<128 {
+            let row = ptr.advanced(by: y * CVPixelBufferGetBytesPerRowOfPlane(pb, 0))
+            memset(row, 255, 128)
+            if (32..<96).contains(y) { memset(row.advanced(by: 32), 40, 64) }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        XCTAssertEqual(LivePreview.histogram(pb).0, 0.75, accuracy: 0.001)
+        XCTAssertEqual(LivePreview.histogram(pb, zoom: 2).0, 0)
+    }
+
+    func testBracketReplay() throws {
+        guard let shot = Shot.list().first(where: { $0.recipe?.exposures.count == 3 }),
+              let recipe = shot.recipe else { throw XCTSkip("No bracket sample") }
+        let job = try shot.job(recipe.settings)
+        XCTAssertEqual(job.rawFrames.count, 3)
+        var notes = [String]()
+        let output = try XCTUnwrap(Developer.developRAW(job, notes: &notes))
+        XCTAssertTrue(notes.contains("堆栈 3 张"), notes.description)
+        XCTAssertNotNil(Developer.thumbnail(output.0))
+    }
+
+    func testSDRAndHDR() throws {
+        let shots = Shot.list().filter { $0.recipe?.zoom == 2 }
+        guard shots.contains(where: { $0.recipe?.settings.hdr == true }),
+              shots.contains(where: { $0.recipe?.settings.hdr == false }) else { throw XCTSkip("Need both 2x outputs") }
+        for shot in shots {
+            let recipe = try XCTUnwrap(shot.recipe)
+            let data = try Data(contentsOf: shot.id)
+            XCTAssertEqual(Developer.hasGainMap(data), recipe.settings.hdr)
+            let img = try XCTUnwrap(CIImage(data: data))
+            XCTAssertEqual(min(img.extent.width, img.extent.height), 1512)
+            let job = try shot.job(recipe.settings)
+            var notes = [String]()
+            let replay = try XCTUnwrap(Developer.developRAW(job, notes: &notes))
+            XCTAssertEqual(replay.0.extent.size, img.extent.size)
+        }
+    }
+
+    func testAirRaw() async throws {
+        guard let shot = Shot.list().first(where: { $0.hasRaw && $0.id.lastPathComponent.contains("_back1x") && ($0.recipe?.exposures.count ?? 1) == 1 }) else {
+            throw XCTSkip("No local Air fixture")
+        }
+        var d = DevelopSettings()
+        d.saveDNG = false
+        d.saveToPhotos = false
+        d.sharpness = 0.3
+        let job = try shot.job(d)
+        XCTAssertGreaterThan(job.iso, 0)
+        let crop = CaptureJob(pipeline: .raw, lens: .back2x, develop: d, mirrored: false, crop: nil)
+        crop.rawFrames = job.rawFrames
+        crop.metadata = job.metadata
+        var notes = [String]()
+        let images = try XCTUnwrap(Developer.developRAW(crop, notes: &notes))
+        XCTAssertEqual(images.0.extent.size, CGSize(width: 1512, height: 2016))
+        let url = try XCTUnwrap(Developer.write(sdr: images.0, hdr: images.1, meta: [:], name: "test-" + UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertTrue(Developer.hasGainMap(try Data(contentsOf: url)))
+    }
+}
+
+extension ImagingTests {
+    func testNaturalExport() throws {
+        guard let shot = Shot.list().first(where: { $0.hasRaw && $0.recipe?.exposures.count == 1 }),
+              var settings = shot.recipe?.settings else { throw XCTSkip("No local RAW with recipe") }
+        settings.hdrPeak = DevelopSettings.defaultPeak
+        let job = try shot.job(settings)
+        var notes = [String]()
+        let (base, hdr) = try XCTUnwrap(Developer.developRAW(job, notes: &notes))
+        let url = try XCTUnwrap(Developer.write(sdr: base, hdr: hdr,
+            meta: Developer.cleanMetadata(job.metadata), name: "test-" + UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url)
+        let expanded = try XCTUnwrap(CIImage(data: data, options: [.expandToHDR: true]))
+        XCTAssertLessThanOrEqual(expanded.contentHeadroom, DevelopSettings.defaultPeak + 0.05)
+        if expanded.contentHeadroom > 1 { XCTAssertTrue(Developer.hasGainMap(data)) }
+    }
+}
+
+extension ImagingTests {
+    func testAutoBracketSelection() {
+        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.001, capacity: 3), [0])
+        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.004, capacity: 3), [0, -2])
+        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.01, capacity: 3), [0, -1.5, -3])
+        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.01, capacity: 2), [0, -2])
+        XCTAssertEqual(StackMode.off.offsets(clipped: 1, capacity: 3), [0])
+        XCTAssertEqual(StackMode.ev2.offsets(clipped: 1, capacity: 3), [0, -2])
+    }
+
+    func testHighlightTexture() throws {
+        XCTAssertNotNil(PLKernels.highlightDetail)
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        let box = CGRect(x: 0, y: 0, width: 128, height: 64)
+        func patch(_ y: CGFloat, _ rect: CGRect) throws -> CIImage {
+            let color = try XCTUnwrap(CIColor(red: y, green: y, blue: y, alpha: 1, colorSpace: space))
+            return CIImage(color: color).cropped(to: rect)
+        }
+        let merge = LinearMerge()
+        merge.protection = 0.75
+        let paper = try patch(2.0, box)
+        let fold = try patch(1.86, CGRect(x: 40, y: 0, width: 6, height: 64))
+        let lamp = try patch(9, CGRect(x: 90, y: 0, width: 38, height: 64))
+        merge.inputImage = lamp.composited(over: fold.composited(over: paper))
+        let result = try XCTUnwrap(merge.outputImage)
+        func sample(_ x: Int) -> Float {
+            var px = [Float](repeating: 0, count: 4)
+            Developer.ctx.render(result, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: x, y: 32, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+            return px[1]
+        }
+        XCTAssertLessThan(sample(43), sample(15) - 0.035)
+        XCTAssertGreaterThan(sample(115), sample(15))
+        XCTAssertEqual(sample(15), sample(81), accuracy: 0.012)
+    }
+}
+
+extension ImagingTests {
+    func testPortraitMetering() throws {
+        XCTAssertEqual(Developer.portraitEV(face: 0.4, background: 0.9), 0)
+        XCTAssertEqual(Developer.portraitEV(face: 0.04, background: 0.1), 0)
+        XCTAssertEqual(Developer.portraitEV(face: 0.04, background: 0.65), 1.85)
+        XCTAssertEqual(Developer.portraitEV(face: 0.07, background: 0.8), 1.72, accuracy: 0.02)
+        XCTAssertTrue(DevelopSettings().portraitFill == true)
+        var data = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(DevelopSettings())) as? [String: Any])
+        data.removeValue(forKey: "portraitFill")
+        let old = try JSONDecoder().decode(DevelopSettings.self, from: JSONSerialization.data(withJSONObject: data))
+        XCTAssertNil(old.portraitFill)
+    }
+
+    func testFillIsolation() throws {
+        let kernel = try XCTUnwrap(PLKernels.portrait)
+        let box = CGRect(x: 0, y: 0, width: 128, height: 128)
+        let ellipse = CIVector(x: 64, y: 64, z: 24, w: 32)
+        func sample(_ y: CGFloat, x: Int) throws -> Float {
+            let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+            let color = try XCTUnwrap(CIColor(red: y, green: y, blue: y, alpha: 1, colorSpace: space))
+            let src = CIImage(color: color).cropped(to: box)
+            let result = try XCTUnwrap(kernel.apply(extent: box, roiCallback: { _, r in r }, arguments: [src, ellipse, Float(1.85)]))
+            var px = [Float](repeating: 0, count: 4)
+            Developer.ctx.render(result, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: x, y: 64, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+            return px[1]
+        }
+        XCTAssertGreaterThan(try sample(0.06, x: 64), 0.15)
+        XCTAssertEqual(try sample(0.06, x: 5), 0.06, accuracy: 0.001)
+        XCTAssertEqual(try sample(2, x: 64), 2, accuracy: 0.002)
+        XCTAssertEqual(try sample(0, x: 64), 0)
+    }
+
+    func testShadowOptOut() {
+        XCTAssertNotNil(PLKernels.shadow)
+        let src = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        var d = DevelopSettings()
+        XCTAssertTrue(Developer.cleanShadows(src, iso: 125, settings: d) === src)
+        d.adaptive = false
+        XCTAssertTrue(Developer.cleanShadows(src, iso: 800, settings: d) === src)
+    }
+}
+
+extension ImagingTests {
+    func testHEIFQualityRecipe() throws {
+        var settings = DevelopSettings()
+        XCTAssertEqual(settings.outputQuality, .balanced)
+        for mode in HEIFQuality.allCases {
+            settings.heifQuality = mode
+            let data = try JSONEncoder().encode(settings)
+            XCTAssertEqual(try JSONDecoder().decode(DevelopSettings.self, from: data).outputQuality, mode)
+        }
+        settings.heifQuality = nil
+        let old = try JSONEncoder().encode(settings)
+        XCTAssertEqual(try JSONDecoder().decode(DevelopSettings.self, from: old).outputQuality, .fine)
+    }
+
+    func testHEIFGainMapDimensions() throws {
+        // A front crop can produce an odd gain-map width.
+        let rect = CGRect(x: 0, y: 0, width: 514, height: 640)
+        let base = CIImage(color: .white).cropped(to: rect)
+        let hdr = base.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 1.5]).settingContentHeadroom(2.83)
+        for mode in HEIFQuality.allCases {
+            let data = try XCTUnwrap(Developer.encode(sdr: base, hdr: hdr, meta: [:], quality: mode))
+            let expanded = try XCTUnwrap(CIImage(data: data, options: [.expandToHDR: true]))
+            XCTAssertEqual(expanded.extent, rect)
+            XCTAssertGreaterThan(expanded.contentHeadroom, 2)
+            let map = try XCTUnwrap(CIImage(data: data, options: [.auxiliaryHDRGainMap: true]))
+            XCTAssertEqual(map.extent.size, mode == .fine ? rect.size : CGSize(width: 257, height: 320))
+
+            // Verify 8-bit Display P3 + dual gain maps (ISO + Apple legacy) + MakerApple 33/48.
+            let src = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any])
+            XCTAssertEqual(props[kCGImagePropertyDepth as String] as? Int, 8)
+            XCTAssertNotNil(CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap))
+            XCTAssertNotNil(CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeHDRGainMap))
+            let maker = try XCTUnwrap(props[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any])
+            XCTAssertNotNil(maker["33"])
+            XCTAssertNotNil(maker["48"])
+
+            let sdr = try XCTUnwrap(Developer.encode(sdr: base, hdr: nil, meta: [:], quality: mode))
+            XCTAssertFalse(Developer.hasGainMap(sdr))
+            XCTAssertEqual(CIImage(data: sdr)?.extent, rect)
+        }
+    }
+}

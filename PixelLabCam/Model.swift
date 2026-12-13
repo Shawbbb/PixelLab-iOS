@@ -71,18 +71,19 @@ enum StackMode: String, CaseIterable, Identifiable, Sendable {
     case off, auto, ev2, ev3
     var id: String { rawValue }
     var title: String { switch self { case .off: "关"; case .auto: "自动"; case .ev2: "2 档"; case .ev3: "3 档" } }
-    var offsets: [Float] {
-        switch self {
-        case .off: [0]
-        case .auto, .ev2: [0, -2]
-        case .ev3: [0, -1.5, -3]
+    func offsets(clipped: Float, capacity: Int) -> [Float] {
+        guard capacity >= 2, self != .off else { return [0] }
+        if self == .auto && clipped <= 0.002 { return [0] }
+        if capacity >= 3 && (self == .ev3 || (self == .auto && clipped >= 0.006)) {
+            return [0, -1.5, -3]
         }
+        return [0, -2]
     }
 }
 
 // MARK: - Look and development
 
-enum Look: Hashable, Identifiable, Sendable {
+enum Look: Codable, Hashable, Identifiable, Sendable {
     case natural
     case gr(String)
     var id: String { switch self { case .natural: "natural"; case .gr(let s): "gr:" + s } }
@@ -94,13 +95,35 @@ enum Look: Hashable, Identifiable, Sendable {
     }
 }
 
-struct DevelopSettings: Sendable, Equatable {
+enum HEIFQuality: String, Codable, CaseIterable, Sendable {
+    case fine, balanced, compact
+
+    var quality: Double {
+        switch self { case .fine: 0.95; case .balanced: 0.85; case .compact: 0.75 }
+    }
+    var label: String {
+        switch self { case .fine: "精细 · 95%"; case .balanced: "均衡 · 85%"; case .compact: "节省空间 · 75%" }
+    }
+}
+
+struct DevelopSettings: Codable, Sendable, Equatable {
     var look: Look = .natural
     var hdr = true
-    var hdrAmount: Float = 1          // headroom strength 0…2
+    // Optional so recipes from earlier versions remain decodable.
+    var heifQuality: HEIFQuality? = .balanced
+    var outputQuality: HEIFQuality { heifQuality ?? .fine }
+    static let defaultPeak: Float = 4.8
+    // Missing in v1.1 JSON: keep the old development until the user opts in.
+    var hdrPeak: Float? = Self.defaultPeak
+    var hdrAmount: Float = 1          // v1.1 CIRAWFilter strength, not display headroom
     var exposure: Float = 0           // EV on top of auto-matched exposure
     var saturation: Float = 1.12      // fitted to Apple's renders (see RAWColor)
     var contrast: Float = 0           // -1…1
+    var adaptive = true
+    var portraitFill: Bool? = true
+    // Optional for recipes written before v1.3. Missing means use the original rendering.
+    var highlights: Float? = 0.75
+    var defringe: Bool? = true
     var sharpness: Float = 0
     var luminanceNR: Float = 0.1
     var colorNR: Float = 0.4
@@ -109,4 +132,17 @@ struct DevelopSettings: Sendable, Equatable {
     var saveDNG = true
     var keepApplePhoto = false
     var saveToPhotos = true
+}
+
+
+extension Pipeline {
+    func hardwareZoom(_ lens: Lens) -> CGFloat { isRAW ? 1 : lens.cropZoom }
+    func previewZoom(_ lens: Lens) -> CGFloat { isRAW ? lens.cropZoom : 1 }
+}
+
+extension DevelopSettings {
+    func noise(iso: Float) -> Float {
+        guard adaptive, iso > 0 else { return luminanceNR }
+        return min(1, luminanceNR * min(3.5, max(0.4, sqrt(iso / 400))))
+    }
 }

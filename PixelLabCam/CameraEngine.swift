@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import CoreImage
 import CoreMotion
 import UIKit
@@ -7,7 +7,9 @@ import UIKit
 final class CameraEngine: NSObject, ObservableObject {
     @Published var lens: Lens = .back1x
     @Published var frontLens: Lens = .front
-    @Published var pipeline: Pipeline = .raw
+    @Published var pipeline: Pipeline = .raw {
+        didSet { if device != nil { setZoom(pipeline.hardwareZoom(lens)) } }
+    }
     @Published var available: Set<Pipeline> = []
     @Published var frontFrame: FrontFrame = .portrait
     @Published var nativeFrontFrame = false     // device supports dynamic aspect ratio
@@ -39,8 +41,11 @@ final class CameraEngine: NSObject, ObservableObject {
     private let photoOutput = AVCapturePhotoOutput()
     private var input: AVCaptureDeviceInput?
     var device: AVCaptureDevice? { input?.device }
+    private(set) var started = false
     private let sessionQueue = DispatchQueue(label: "pixellab.session")
     private var observers: [NSKeyValueObservation] = []
+    private var subjectObs: NSObjectProtocol?
+    private var readoutTimer: Timer?
     private var inFlight: [Int64: CaptureJob] = [:]
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationObs: NSKeyValueObservation?
@@ -53,6 +58,8 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var demo = false
 
     func start() async {
+        guard !started else { return }
+        started = true
         if AVCaptureDevice.default(for: .video) == nil {
             demo = true
             available = [.raw, .proRAW, .system, .systemLight]
@@ -60,7 +67,7 @@ final class CameraEngine: NSObject, ObservableObject {
             isoRange = 50...6400; shutterRange = (1.0 / 8000)...1; evRange = -2...2
             return
         }
-        guard await AVCaptureDevice.requestAccess(for: .video) else { toast = "没有相机权限"; return }
+        guard await AVCaptureDevice.requestAccess(for: .video) else { started = false; toast = "没有相机权限，请在设置中允许访问"; return }
         session.beginConfiguration()
         session.sessionPreset = .photo
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
@@ -69,22 +76,37 @@ final class CameraEngine: NSObject, ObservableObject {
         select(.back1x)
         startMotion()
         let s = session
-        sessionQueue.async { s.startRunning() }
+        busy = true
+        await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                s.startRunning()
+                continuation.resume()
+            }
+        }
+        busy = false
+        if !s.isRunning { toast = "相机启动失败" }
     }
 
     // MARK: Lens
 
     func select(_ l: Lens) {
+        guard !busy else { return }
         if demo { lens = l; return }
-        if l.position == lens.position, let d = device, input != nil {
+        if l.position == lens.position, device != nil {
             lens = l
-            setZoom(l.cropZoom, on: d)
+            setZoom(pipeline.hardwareZoom(l))
             return
         }
         guard let d = AVCaptureDevice.default(l.type, for: .video, position: l.position) else { toast = "\(l.label) 不可用"; return }
         session.beginConfiguration()
-        if let input { session.removeInput(input) }
-        guard let i = try? AVCaptureDeviceInput(device: d), session.canAddInput(i) else { session.commitConfiguration(); return }
+        let previous = input
+        if let previous { session.removeInput(previous) }
+        guard let i = try? AVCaptureDeviceInput(device: d), session.canAddInput(i) else {
+            if let previous, session.canAddInput(previous) { session.addInput(previous) }
+            session.commitConfiguration()
+            toast = "无法切换镜头"
+            return
+        }
         session.addInput(i)
         input = i
         session.commitConfiguration()
@@ -96,7 +118,7 @@ final class CameraEngine: NSObject, ObservableObject {
             let a = rc.videoRotationAngleForHorizonLevelCapture
             Task { @MainActor in self?.captureAngle = a }
         }
-        setZoom(l.cropZoom, on: d)
+        setZoom(pipeline.hardwareZoom(l))
         if l.isFront { applyFrontFrame() }
         applyExposure(); applyEV(); applyWB(); applyFocus()
         onDeviceChange?(d)
@@ -157,16 +179,43 @@ final class CameraEngine: NSObject, ObservableObject {
 
     private func observe(_ d: AVCaptureDevice) {
         observers = [
-            d.observe(\.iso, options: [.new]) { [weak self] dev, _ in let v = dev.iso; Task { @MainActor in self?.liveISO = v } },
-            d.observe(\.exposureDuration, options: [.new]) { [weak self] dev, _ in let v = dev.exposureDuration.seconds; Task { @MainActor in self?.liveShutter = v } },
-            d.observe(\.lensPosition, options: [.new]) { [weak self] dev, _ in let v = dev.lensPosition; Task { @MainActor in self?.liveFocus = v } },
-            d.observe(\.deviceWhiteBalanceGains, options: [.new]) { [weak self] dev, _ in
+            d.observe(\.iso, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.iso; Task { @MainActor in self?.liveISO = v } },
+            d.observe(\.exposureDuration, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.exposureDuration.seconds; Task { @MainActor in self?.liveShutter = v } },
+            d.observe(\.lensPosition, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.lensPosition; Task { @MainActor in self?.liveFocus = v } },
+            d.observe(\.deviceWhiteBalanceGains, options: [.initial, .new]) { [weak self] dev, _ in
                 let g = dev.deviceWhiteBalanceGains
                 let ok = [g.redGain, g.greenGain, g.blueGain].allSatisfy { $0 >= 1 && $0 <= dev.maxWhiteBalanceGain }
                 let t = ok ? dev.temperatureAndTintValues(for: g).temperature : 5500
                 Task { @MainActor in self?.liveKelvin = t }
             },
         ]
+        if let subjectObs { NotificationCenter.default.removeObserver(subjectObs) }
+        configure { $0.isSubjectAreaChangeMonitoringEnabled = true }
+        subjectObs = NotificationCenter.default.addObserver(forName: AVCaptureDevice.subjectAreaDidChangeNotification, object: d, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.configure { dev in
+                    if self.focus == nil, dev.isFocusModeSupported(.continuousAutoFocus) {
+                        if dev.isFocusPointOfInterestSupported { dev.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+                        dev.focusMode = .continuousAutoFocus
+                    }
+                    if self.iso == nil, self.shutter == nil, dev.isExposureModeSupported(.continuousAutoExposure) {
+                        if dev.isExposurePointOfInterestSupported { dev.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+                        dev.exposureMode = .continuousAutoExposure
+                    }
+                }
+            }
+        }
+        readoutTimer?.invalidate()
+        readoutTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let dev = self.device else { return }
+                let curISO = dev.iso
+                let curShutter = dev.exposureDuration.seconds
+                if abs(curISO - self.liveISO) > 0.5 { self.liveISO = curISO }
+                if curShutter > 0, abs(curShutter - self.liveShutter) / max(curShutter, 1e-6) > 0.01 { self.liveShutter = curShutter }
+            }
+        }
     }
 
     private func startMotion() {
@@ -186,7 +235,7 @@ final class CameraEngine: NSObject, ObservableObject {
         do { try d.lockForConfiguration(); try body(d); d.unlockForConfiguration() } catch { toast = "设置失败：\(error.localizedDescription)" }
     }
 
-    private func setZoom(_ z: CGFloat, on d: AVCaptureDevice) {
+    private func setZoom(_ z: CGFloat) {
         configure { $0.videoZoomFactor = min(max(z, $0.minAvailableVideoZoomFactor), $0.maxAvailableVideoZoomFactor) }
     }
 
@@ -230,8 +279,16 @@ final class CameraEngine: NSObject, ObservableObject {
 
     func focus(at p: CGPoint) {
         configure { d in
-            if d.isFocusPointOfInterestSupported, focus == nil { d.focusPointOfInterest = p; d.focusMode = .autoFocus }
-            if d.isExposurePointOfInterestSupported, iso == nil, shutter == nil { d.exposurePointOfInterest = p; d.exposureMode = .autoExpose }
+            if d.isFocusPointOfInterestSupported, focus == nil {
+                d.focusPointOfInterest = p
+                if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+                else if d.isFocusModeSupported(.autoFocus) { d.focusMode = .autoFocus }
+            }
+            if d.isExposurePointOfInterestSupported, iso == nil, shutter == nil {
+                d.exposurePointOfInterest = p
+                if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+                else if d.isExposureModeSupported(.autoExpose) { d.exposureMode = .autoExpose }
+            }
         }
     }
 
@@ -247,20 +304,21 @@ final class CameraEngine: NSObject, ObservableObject {
                 c.isVideoMirrored = lens.isFront && mirrorFront && !pipeline.isRAW
             }
         }
+        guard session.isRunning, available.contains(pipeline) else { toast = "相机尚未就绪"; return }
+        if pipeline.isRAW && abs(d.videoZoomFactor - 1) > 0.001 {
+            toast = "正在切换至全幅 RAW，请重试"
+            return
+        }
         let raws = photoOutput.availableRawPhotoPixelFormatTypes
         let hevc: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc]
-        let companion = develop.keepApplePhoto ? hevc : nil
-        let companionType: AVFileType? = develop.keepApplePhoto ? .heic : nil
         var settings: AVCapturePhotoSettings
         var bracket = 1
 
         switch pipeline {
         case .raw:
             guard let raw = raws.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }) else { toast = "此镜头不支持 RAW"; return }
-            setZoom(1, on: d)
-            let wantsStack = stack == .auto ? liveClip > 0.002 : stack != .off
-            if wantsStack, maxBracket >= 2 {
-                let offsets = Array(stack.offsets.prefix(maxBracket))
+            let offsets = stack.offsets(clipped: liveClip, capacity: maxBracket)
+            if offsets.count > 1 {
                 bracket = offsets.count
                 let t0 = d.exposureDuration.seconds, i0 = d.iso, minT = d.activeFormat.minExposureDuration.seconds
                 let brackets: [AVCaptureBracketedStillImageSettings] = offsets.map { off in
@@ -268,17 +326,16 @@ final class CameraEngine: NSObject, ObservableObject {
                     if t < minT { i = max(d.activeFormat.minISO, i0 * Float(t / minT)); t = minT }
                     return AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(exposureDuration: CMTime(seconds: t, preferredTimescale: 1_000_000_000), iso: i)
                 }
-                let b = AVCapturePhotoBracketSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: companion, processedFileType: companionType, bracketedSettings: brackets)
+                let b = AVCapturePhotoBracketSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: nil, processedFileType: nil, bracketedSettings: brackets)
                 if photoOutput.isLensStabilizationDuringBracketedCaptureSupported { b.isLensStabilizationEnabled = true }
                 settings = b
             } else {
-                settings = AVCapturePhotoSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: companion, processedFileType: companionType)
+                settings = AVCapturePhotoSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: nil, processedFileType: nil)
             }
             settings.photoQualityPrioritization = .speed
         case .proRAW:
             guard let raw = raws.first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }) else { toast = "此镜头不支持 ProRAW"; return }
-            setZoom(1, on: d)
-            settings = AVCapturePhotoSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: companion, processedFileType: companionType)
+            settings = AVCapturePhotoSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: nil, processedFileType: nil)
             settings.photoQualityPrioritization = .quality
         case .system, .systemLight:
             settings = AVCapturePhotoSettings(format: hevc)
@@ -292,6 +349,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
         busy = true
         let job = CaptureJob(pipeline: pipeline, lens: lens, develop: develop, mirrored: lens.isFront && mirrorFront && pipeline.isRAW, crop: pendingCrop)
+        job.needsAppleRef = pipeline.isRAW && develop.keepApplePhoto
         inFlight[settings.uniqueID] = job
         photoOutput.capturePhoto(with: settings, delegate: self)
         if bracket > 1 { toast = "包围曝光 \(bracket) 张，请保持稳定" }
@@ -299,7 +357,23 @@ final class CameraEngine: NSObject, ObservableObject {
 
     fileprivate func finish(_ id: Int64, error: Error?) {
         guard let job = inFlight.removeValue(forKey: id) else { return }
-        if let d = device, lens.cropZoom != 1 { setZoom(lens.cropZoom, on: d) }
+        if job.needsAppleRef && !job.rawFrames.isEmpty && session.isRunning {
+            job.needsAppleRef = false
+            if let c = photoOutput.connection(with: .video) {
+                if c.isVideoRotationAngleSupported(captureAngle) { c.videoRotationAngle = captureAngle }
+                if c.isVideoMirroringSupported {
+                    c.automaticallyAdjustsVideoMirroring = false
+                    c.isVideoMirrored = job.lens.isFront && mirrorFront
+                }
+            }
+            let ref = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+            ref.photoQualityPrioritization = .quality
+            ref.maxPhotoDimensions = photoOutput.maxPhotoDimensions
+            inFlight[ref.uniqueID] = job
+            toast = "正在补拍系统对照图…"
+            photoOutput.capturePhoto(with: ref, delegate: self)
+            return
+        }
         if let error, job.rawFrames.isEmpty && job.processedData == nil {
             toast = "拍摄失败：\(error.localizedDescription)"; busy = false; return
         }

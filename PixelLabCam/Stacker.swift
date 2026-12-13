@@ -7,8 +7,15 @@ import Vision
 /// Custom Core Image kernels from Kernels.metal.
 enum PLKernels {
     static let library: Data? = Bundle.main.url(forResource: "default", withExtension: "metallib").flatMap { try? Data(contentsOf: $0) }
+    static let highlightDetail = library.flatMap { try? CIKernel(functionName: "plHighlightDetail", fromMetalLibraryData: $0) }
     static let merge: CIKernel? = library.flatMap { try? CIKernel(functionName: "plHighlightMerge", fromMetalLibraryData: $0) }
+    static let defringe: CIKernel? = library.flatMap { try? CIKernel(functionName: "plDefringe", fromMetalLibraryData: $0) }
+    static let portrait = library.flatMap { try? CIKernel(functionName: "plPortraitFill", fromMetalLibraryData: $0) }
+    static let shadow = library.flatMap { try? CIKernel(functionName: "plShadowClean", fromMetalLibraryData: $0) }
+    static let tone: CIKernel? = library.flatMap { try? CIKernel(functionName: "plNaturalTone", fromMetalLibraryData: $0) }
+    static let finish: CIKernel? = library.flatMap { try? CIKernel(functionName: "plFinish", fromMetalLibraryData: $0) }
     static let carry: CIKernel? = library.flatMap { try? CIKernel(functionName: "plCarryHeadroom", fromMetalLibraryData: $0) }
+    static let appleGainMap: CIKernel? = library.flatMap { try? CIKernel(functionName: "plAppleGainMap", fromMetalLibraryData: $0) }
 }
 
 /// Passes the RAW pipeline's scene-linear image through unchanged and remembers it.
@@ -25,12 +32,17 @@ final class LinearMerge: CIFilter {
     struct Stage { let image: CIImage; let clip: CIVector }
     @objc dynamic var inputImage: CIImage?
     var stages: [Stage] = []
+    var protection: Float = 0
     override var outputImage: CIImage? {
         guard var img = inputImage, let k = PLKernels.merge else { return inputImage }
         for s in stages {
-            img = k.apply(extent: img.extent, roiCallback: { _, r in r }, arguments: [img, s.image, s.clip, 0.80, 0.97]) ?? img
+            img = k.apply(extent: img.extent, roiCallback: { _, r in r }, arguments: [img, s.image, s.clip, 0.69, 0.92]) ?? img
         }
-        return img
+        guard protection > 0, let k = PLKernels.highlightDetail else { return img }
+        let guide = img.clampedToExtent().applyingGaussianBlur(sigma: 1.4)
+        return k.apply(extent: img.extent, roiCallback: { index, r in
+            index == 0 ? r.insetBy(dx: -17, dy: -17) : r
+        }, arguments: [img.clampedToExtent(), guide, protection]) ?? img
     }
 }
 
@@ -46,7 +58,7 @@ enum Stacker {
     /// Builds a merge filter for `frames` (brightest first = reference). Returns nil for one frame.
     /// `configure` must apply the same development settings to every CIRAWFilter.
     static func makeMerge(frames: [RAWFrame], configure: (CIRAWFilter) -> Void, log: (String) -> Void = { _ in }) -> LinearMerge? {
-        guard frames.count > 1 else { return nil }
+        guard PLKernels.merge != nil, frames.count > 1 else { return nil }
         let sorted = frames.sorted { $0.exposure > $1.exposure }
         guard let refE = sorted.first?.exposure, refE > 0 else { return nil }
 
@@ -75,7 +87,7 @@ enum Stacker {
                 "inputGVector": CIVector(x: 0, y: CGFloat(gain), z: 0, w: 0),
                 "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(gain), w: 0),
             ])
-            let shift = align(reference: ref, moving: dark)
+            guard let shift = align(reference: ref, moving: dark) else { continue }
             if shift != .zero {
                 dark = dark.transformed(by: CGAffineTransform(translationX: shift.x, y: shift.y)).clampedToExtent().cropped(to: ref.extent)
             }
@@ -102,7 +114,7 @@ enum Stacker {
     }
 
     /// Global translation that maps `moving` onto `reference`, in full-resolution pixels.
-    static func align(reference: CIImage, moving: CIImage) -> CGPoint {
+    static func align(reference: CIImage, moving: CIImage) -> CGPoint? {
         let e = reference.extent
         let s = 1024 / max(e.width, e.height)
         let box = CGRect(x: 0, y: 0, width: (e.width * s).rounded(.down), height: (e.height * s).rounded(.down))
@@ -111,13 +123,13 @@ enum Stacker {
             let t = i.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY).scaledBy(x: s, y: s))
             return ctx.createCGImage(t.cropped(to: box), from: box, format: .RGBA8, colorSpace: srgb)
         }
-        guard let a = small(reference), let b = small(moving) else { return .zero }
+        guard let a = small(reference), let b = small(moving) else { return nil }
         let req = VNTranslationalImageRegistrationRequest(targetedCGImage: b, options: [:])
-        do { try VNImageRequestHandler(cgImage: a, options: [:]).perform([req]) } catch { return .zero }
-        guard let o = req.results?.first as? VNImageTranslationAlignmentObservation else { return .zero }
+        do { try VNImageRequestHandler(cgImage: a, options: [:]).perform([req]) } catch { return nil }
+        guard let o = req.results?.first as? VNImageTranslationAlignmentObservation else { return nil }
         let t = o.alignmentTransform
         // Ignore implausible shifts (registration failure on low-texture scenes).
-        guard abs(t.tx) < box.width * 0.08, abs(t.ty) < box.height * 0.08 else { return .zero }
+        guard abs(t.tx) < box.width * 0.08, abs(t.ty) < box.height * 0.08 else { return nil }
         return CGPoint(x: t.tx / s, y: t.ty / s)
     }
 }
