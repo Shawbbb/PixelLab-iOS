@@ -8,6 +8,8 @@ final class CameraEngine: NSObject, ObservableObject {
     static weak var current: CameraEngine?
     @Published var lens: Lens = .back1x
     @Published var frontLens: Lens = .front
+    @Published private(set) var rearLenses = Lens.back
+    private var previousRear = Lens.back1x
     @Published var pipeline: Pipeline = .raw {
         didSet { if device != nil { setZoom(pipeline.hardwareZoom(lens)) } }
     }
@@ -112,6 +114,10 @@ final class CameraEngine: NSObject, ObservableObject {
         started = true
         if AVCaptureDevice.default(for: .video) == nil {
             demo = true
+            if CameraModel.is15Pro {
+                rearLenses = Lens.rearChoices(ultraWide: true, tele3x: true)
+                frontLens = .frontFallback
+            }
             available = [.raw, .proRAW, .system, .systemLight]
             liveISO = 400; liveShutter = 1.0 / 60; liveKelvin = 4300; liveFocus = 0.42
             isoRange = 50...6400; shutterRange = (1.0 / 8000)...1; evRange = -2...2
@@ -124,6 +130,13 @@ final class CameraEngine: NSObject, ObservableObject {
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
         session.commitConfiguration()
         if AVCaptureDevice.default(Lens.front.type, for: .video, position: .front) == nil { frontLens = .frontFallback }
+        // Only advertise physical inputs actually exposed by this device.
+        let devices = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInUltraWideCamera, .builtInTelephotoCamera],
+            mediaType: .video, position: .back
+        ).devices.map(\.deviceType)
+        rearLenses = Lens.rearChoices(ultraWide: devices.contains(.builtInUltraWideCamera),
+                                      tele3x: CameraModel.is15Pro && devices.contains(.builtInTelephotoCamera))
         select(.back1x)
         startMotion()
         applyHaptics(PLHaptics.enabled)
@@ -156,8 +169,10 @@ final class CameraEngine: NSObject, ObservableObject {
 
     func select(_ l: Lens) {
         guard !busy else { return }
+        guard l.isFront || rearLenses.contains(l) else { return }
+        if l.isFront && !lens.isFront { previousRear = lens }
         if demo { lens = l; return }
-        if l.position == lens.position, device != nil {
+        if l.sharesCamera(with: lens), device != nil {
             lens = l
             setZoom(pipeline.hardwareZoom(l))
             syncZoomControl()
@@ -192,9 +207,10 @@ final class CameraEngine: NSObject, ObservableObject {
         onDeviceChange?(d)
     }
 
-    func flipCamera() { select(lens.isFront ? .back1x : frontLens) }
+    func flipCamera() { select(lens.isFront ? previousRear : frontLens) }
 
     func toggleFrontFrame() {
+        guard frontLens != .frontFallback else { return }
         if demo { frontFrame = frontFrame == .portrait ? .landscape : .portrait; return }
         frontFrame = frontFrame == .portrait ? .landscape : .portrait
         applyFrontFrame()
@@ -232,15 +248,15 @@ final class CameraEngine: NSObject, ObservableObject {
         if session.canAddControl(evSlider) { session.addControl(evSlider) }
         evControlSlider = evSlider
 
-        let titles = front ? ["竖向 3:4", "横向 4:3"] : Lens.back.map(\.label)
+        let titles = front ? ["竖向 3:4", "横向 4:3"] : rearLenses.map(\.label)
         let zoomPicker = AVCaptureIndexPicker(front ? "画幅" : "焦段", symbolName: front ? "aspectratio" : "plus.magnifyingglass", localizedIndexTitles: titles)
         zoomPicker.setActionQueue(.main) { [weak self] index in
             guard let self else { return }
             if front {
                 let target: FrontFrame = index == 0 ? .portrait : .landscape
                 if self.frontFrame != target { self.toggleFrontFrame() }
-            } else if Lens.back.indices.contains(index) {
-                let target = Lens.back[index]
+            } else if self.rearLenses.indices.contains(index) {
+                let target = self.rearLenses[index]
                 if self.lens != target { self.select(target) }
             }
         }
@@ -261,7 +277,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
     func syncZoomControl() {
         guard let picker = zoomControlPicker else { return }
-        let idx = lens.isFront ? (frontFrame == .portrait ? 0 : 1) : (Lens.back.firstIndex(of: lens) ?? 0)
+        let idx = lens.isFront ? (frontFrame == .portrait ? 0 : 1) : (rearLenses.firstIndex(of: lens) ?? 0)
         if picker.selectedIndex != idx { picker.selectedIndex = idx }
     }
 
@@ -321,7 +337,9 @@ final class CameraEngine: NSObject, ObservableObject {
         if raws.contains(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }) { p.insert(.raw) }
         if raws.contains(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }) { p.insert(.proRAW) }
         available = p
-        if !p.contains(pipeline) { pipeline = p.contains(.raw) ? .raw : .system }
+        if !p.contains(pipeline) {
+            pipeline = p.contains(.raw) ? .raw : (p.contains(.proRAW) ? .proRAW : .system)
+        }
     }
 
     private func observe(_ d: AVCaptureDevice) {

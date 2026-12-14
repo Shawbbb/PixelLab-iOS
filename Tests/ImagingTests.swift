@@ -5,10 +5,40 @@ import CoreImage
 @testable import PixelLab
 
 final class ImagingTests: XCTestCase {
+    func testProLensSelection() {
+        let pro = Lens.rearChoices(ultraWide: true, tele3x: true)
+        XCTAssertEqual(pro.map(\.label), ["0.5×", "1×", "2×", "3×"])
+        XCTAssertEqual(Lens.rearChoices(ultraWide: false, tele3x: false), [.back1x, .back2x])
+        XCTAssertEqual(Lens.rearChoices(ultraWide: true, tele3x: false), [.ultraWide, .back1x, .back2x])
+        XCTAssertTrue(Lens.back1x.sharesCamera(with: .back2x))
+        XCTAssertFalse(Lens.back1x.sharesCamera(with: .ultraWide))
+        XCTAssertFalse(Lens.back2x.sharesCamera(with: .tele3x))
+        XCTAssertFalse(Lens.frontFallback.sharesCamera(with: .back1x))
+        XCTAssertEqual(Lens.back2x.adjacent(in: pro, closer: true), .tele3x)
+        XCTAssertEqual(Lens.back1x.adjacent(in: pro, closer: false), .ultraWide)
+        XCTAssertNil(Lens.tele3x.adjacent(in: pro, closer: true))
+        XCTAssertNil(Lens.ultraWide.adjacent(in: pro, closer: false))
+    }
+
+    func testPhysicalLensRecipe() throws {
+        for lens in Lens.rearChoices(ultraWide: true, tele3x: true) + [.frontFallback, .front] {
+            let job = CaptureJob(pipeline: .raw, lens: lens, develop: DevelopSettings(), mirrored: false, crop: nil)
+            let data = try JSONEncoder().encode(Recipe(job))
+            let recipe = try JSONDecoder().decode(Recipe.self, from: data)
+            XCTAssertEqual(recipe.lens, lens)
+            XCTAssertEqual(recipe.zoom, lens == .back2x ? 2 : 1)
+            if lens == .back2x || lens == .back1x || lens == .front {
+                var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                old.removeValue(forKey: "lensID")
+                XCTAssertEqual(try JSONDecoder().decode(Recipe.self, from: JSONSerialization.data(withJSONObject: old)).lens, lens)
+            }
+        }
+    }
+
     func testZoomAndCrop() {
         let img = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 3024, height: 4032))
         for pipe in Pipeline.allCases {
-            for lens in Lens.back {
+            for lens in Lens.rearChoices(ultraWide: true, tele3x: true) {
                 XCTAssertEqual(pipe.hardwareZoom(lens) * pipe.previewZoom(lens), lens.cropZoom)
                 if pipe.isRAW { XCTAssertEqual(pipe.hardwareZoom(lens), 1) }
             }

@@ -173,6 +173,7 @@ struct Recipe: Codable {
     var pro: Bool
     var front: Bool
     var zoom: CGFloat
+    var lensID: String?
     var crop: CGFloat?
     var mirrored: Bool
     var exposures: [Double]
@@ -182,9 +183,18 @@ struct Recipe: Codable {
         pro = job.pipeline == .proRAW
         front = job.lens.isFront
         zoom = job.lens.cropZoom
+        lensID = job.lens.id
         crop = job.crop
         mirrored = job.mirrored
         exposures = job.rawFrames.map(\.exposure)
+    }
+    var lens: Lens {
+        switch lensID {
+        case Lens.ultraWide.id: .ultraWide
+        case Lens.tele3x.id: .tele3x
+        case Lens.frontFallback.id: .frontFallback
+        default: front ? .front : (zoom == 2 ? .back2x : .back1x)
+        }
     }
     func store(nextTo url: URL) throws {
         try JSONEncoder().encode(self).write(to: url.deletingPathExtension().appendingPathExtension("json"), options: .atomic)
@@ -266,7 +276,7 @@ struct Shot: Identifiable, Hashable {
     func job(_ d: DevelopSettings) throws -> CaptureJob {
         let r = recipe
         let front = r?.front ?? baseStemName.contains("_front")
-        let lens: Lens = front ? .front : (r?.zoom == 2 ? .back2x : .back1x)
+        let lens = r?.lens ?? (front ? Lens.front : .back1x)
         let job = CaptureJob(pipeline: (r?.pro ?? front) ? .proRAW : .raw, lens: lens,
                              develop: d, mirrored: r?.mirrored ?? false, crop: r?.crop)
         let data = try Data(contentsOf: raw, options: .mappedIfSafe)

@@ -150,22 +150,61 @@ enum FrontFrame: String, CaseIterable, Identifiable, Sendable {
     var ratio: CGFloat { self == .portrait ? 3.0 / 4.0 : 4.0 / 3.0 }
 }
 
+enum CameraModel {
+    static let identifier: String = {
+        #if targetEnvironment(simulator)
+        return ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? ""
+        #else
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: info.machine) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        #endif
+    }()
+
+    static var is15Pro: Bool { identifier == "iPhone16,1" }
+    static var displayName: String {
+        switch identifier {
+        case "iPhone16,1": "iPhone 15 Pro"
+        case "iPhone18,4": "iPhone Air"
+        default: "iPhone"
+        }
+    }
+}
+
 struct Lens: Identifiable, Hashable, Sendable {
     let id: String
     let label: String
     let type: AVCaptureDevice.DeviceType
     let position: AVCaptureDevice.Position
-    /// Digital crop of the main sensor (2× on Air). Bayer RAW forbids zoom, so it's applied in development.
+    /// Digital crop within a physical camera. Bayer RAW forbids zoom, so it's applied in development.
     let cropZoom: CGFloat
 
     var isFront: Bool { position == .front }
 
+    static let ultraWide = Lens(id: "back05x", label: "0.5×", type: .builtInUltraWideCamera, position: .back, cropZoom: 1)
+    static let tele3x = Lens(id: "back3x", label: "3×", type: .builtInTelephotoCamera, position: .back, cropZoom: 1)
     static let back1x = Lens(id: "back1x", label: "1×", type: .builtInWideAngleCamera, position: .back, cropZoom: 1)
     static let back2x = Lens(id: "back2x", label: "2×", type: .builtInWideAngleCamera, position: .back, cropZoom: 2)
     /// Center Stage front camera. Its square sensor appears as an "ultra wide" device.
     static let front = Lens(id: "front", label: "前置", type: .builtInUltraWideCamera, position: .front, cropZoom: 1)
     static let frontFallback = Lens(id: "frontW", label: "前置", type: .builtInWideAngleCamera, position: .front, cropZoom: 1)
     static let back: [Lens] = [.back1x, .back2x]
+
+    static func rearChoices(ultraWide: Bool, tele3x: Bool) -> [Lens] {
+        (ultraWide ? [.ultraWide] : []) + back + (tele3x ? [.tele3x] : [])
+    }
+
+    func sharesCamera(with other: Lens) -> Bool {
+        position == other.position && type == other.type
+    }
+
+    func adjacent(in choices: [Lens], closer: Bool) -> Lens? {
+        guard let i = choices.firstIndex(of: self) else { return nil }
+        let next = i + (closer ? 1 : -1)
+        return choices.indices.contains(next) ? choices[next] : nil
+    }
 }
 
 enum WBPreset: Int, CaseIterable, Identifiable, Sendable {

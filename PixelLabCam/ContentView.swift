@@ -186,6 +186,7 @@ struct CameraScreen: View {
                 available: cam.available,
                 maxBracket: cam.maxBracket,
                 isFront: cam.lens.isFront,
+                supportsControls: cam.session.supportsControls,
                 aspectRatio: cam.viewfinderAspect,
                 dev: $dev,
                 uiLayout: $uiLayout,
@@ -998,22 +999,22 @@ struct CameraScreen: View {
             MagnifyGesture()
                 .onChanged { v in
                     guard !cam.lens.isFront, !pinchApplied else { return }
-                    if v.magnification > 1.22 && cam.lens != .back2x {
-                        pinchApplied = true
-                        PLHaptics.impact(.light)
-                        cam.select(.back2x)
-                    } else if v.magnification < 0.82 && cam.lens != .back1x {
-                        pinchApplied = true
-                        PLHaptics.impact(.light)
-                        cam.select(.back1x)
-                    }
+                    guard v.magnification > 1.22 || v.magnification < 0.82,
+                          let next = cam.lens.adjacent(in: cam.rearLenses, closer: v.magnification > 1) else { return }
+                    pinchApplied = true
+                    PLHaptics.impact(.light)
+                    cam.select(next)
                 }
                 .onEnded { _ in pinchApplied = false }
         )
     }
 
-    /// Back: 1× / 2×. Front: the square sensor's portrait / landscape crop, in the same spot.
-    private var zoomControl: some View {
+    /// The ordinary TrueDepth front camera has no square-sensor framing controls.
+    @ViewBuilder private var zoomControl: some View {
+        if cam.lens != .frontFallback { zoomPicker }
+    }
+
+    private var zoomPicker: some View {
         HStack(spacing: 4) {
             if cam.lens.isFront {
                 zoomDot(selected: cam.frontFrame == .portrait) { if cam.frontFrame != .portrait { cam.toggleFrontFrame() } } label: {
@@ -1023,7 +1024,7 @@ struct CameraScreen: View {
                     Image(systemName: "rectangle").font(.system(size: 12, weight: .semibold))
                 }
             } else {
-                ForEach(Lens.back) { l in
+                ForEach(cam.rearLenses) { l in
                     zoomDot(selected: cam.lens == l) { cam.select(l) } label: {
                         Text(cam.lens == l ? l.label : l.label.replacingOccurrences(of: "×", with: ""))
                             .font(.system(size: 12, weight: .bold, design: .rounded))
@@ -1046,8 +1047,7 @@ struct CameraScreen: View {
                             cam.toggleFrontFrame()
                         }
                     } else {
-                        let target: Lens = goRight ? .back2x : .back1x
-                        if cam.lens != target {
+                        if let target = cam.lens.adjacent(in: cam.rearLenses, closer: goRight) {
                             zoomSwiped = true
                             PLHaptics.impact(.light)
                             cam.select(target)
@@ -2770,7 +2770,7 @@ struct TopBarCustomizerSheet: View {
                             .font(watermarkSwiftUIFont(style: watermarkFont, size: fontSize * 1.08, bold: true))
                             .foregroundStyle(primaryColor)
                         if watermarkShowDevice {
-                            Text(" · iPhone Air")
+                            Text(" · \(CameraModel.displayName)")
                                 .font(watermarkSwiftUIFont(style: watermarkFont, size: fontSize * 0.92, bold: false))
                                 .foregroundStyle(secondaryColor)
                         }
@@ -2783,7 +2783,7 @@ struct TopBarCustomizerSheet: View {
                     }
                 }
             } else {
-                let brand = watermarkShowDevice ? "PixelLab · iPhone Air" : "PixelLab"
+                let brand = watermarkShowDevice ? "PixelLab · \(CameraModel.displayName)" : "PixelLab"
                 let combined = rightText.isEmpty ? brand : "\(brand)  |  \(rightText)"
                 let align: Alignment = watermarkPosition == .leading ? .leading : (watermarkPosition == .trailing ? .trailing : .center)
                 Text(combined)
@@ -2842,6 +2842,7 @@ struct SettingsSheet: View {
     let available: Set<Pipeline>
     let maxBracket: Int
     let isFront: Bool
+    let supportsControls: Bool
     let aspectRatio: CGFloat
     @Binding var dev: DevelopSettings
     @Binding var uiLayout: UILayoutStyle
@@ -2991,12 +2992,14 @@ struct SettingsSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Toggle(isOn: $cameraControlSliders) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("相机按键调节参数")
-                            Text("轻按并滑动相机控制键调节 EV、焦段与风格；关闭后仅保留重按拍照")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    if supportsControls {
+                        Toggle(isOn: $cameraControlSliders) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("相机按键调节参数")
+                                Text("轻按并滑动相机控制键调节 EV、焦段与风格；关闭后仅保留重按拍照")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 } header: {
