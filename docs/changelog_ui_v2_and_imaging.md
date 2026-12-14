@@ -130,6 +130,18 @@ xcrun devicectl device process launch --device C1EA33D4-1CB4-5E39-8D1D-08CCF7117
 
 ---
 
-## 四、后续可继续推进的方向
+## 四、版本递增与发布规范（强制）
+
+1. **每次发版 / 打包必增版本号**：
+   - 必须同步更新 `project.yml` 与 `PixelLabCam.xcodeproj/project.pbxproj` 中全部 3 个 Target（`PixelLab`、`PixelLabWidgets`、`PixelLabCapture`）的版本号：
+     - `MARKETING_VERSION`：每次功能更新或修复至少递增一个小版本号（例如 `1.8` → `1.8.1` 或 `1.9`）；
+     - `CURRENT_PROJECT_VERSION`：每次打包单调递增 `+1`（当前为 `9`）。
+2. **IPA 产物与 GitHub Release 规范**：
+   - `.gitignore` 中保留 `*.ipa`，避免将大体积二进制包提交进 Git 源码历史；
+   - 打包出的 `PixelLab-<version>.ipa` 必须通过 `gh release create v<version> PixelLab-<version>.ipa` 上传至对应版本号的 **GitHub Release**，确保 tag、工程 `MARKETING_VERSION` 与 IPA 文件名三者严格一致。
+
+---
+
+## 五、后续可继续推进的方向
 1. **Git 提交与发布**：当前改动均保留在本地 `ui-v2` 分支未提交，确认满意后可 commit 并合并/打 tag 发布。
 2. **CoreML HDRNet（ANE 神经引擎）**：若后续希望进一步逼近或超越 Apple Smart HDR / Project Indigo 的局部影调与复杂光源白平衡，可利用手机已积累的 `DNG + Apple/Indigo 对照` 配对数据训练轻量双边网格 HDRNet 模型部署至 ANE。
