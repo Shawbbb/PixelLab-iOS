@@ -12,6 +12,26 @@ struct OpenPixelLabIntent: CameraCaptureIntent {
         var mirrorFront: Bool = true
         var hapticsEnabled: Bool = true
         var cameraControlSliders: Bool = true
+        var uiLayout: String? = nil
+        var watermark: Bool? = nil
+        var watermarkStyle: String? = nil
+        var watermarkPosition: String? = nil
+        var watermarkFont: String? = nil
+        var watermarkScale: Double? = nil
+        var watermarkShowDevice: Bool? = nil
+        var watermarkShowExif: Bool? = nil
+        var watermarkShowDate: Bool? = nil
+        var shutterStyle: String? = nil
+        var gridEnabled: Bool? = nil
+        var gridStyle: String? = nil
+        var showLevel: Bool? = nil
+        var levelTolerance: Double? = nil
+        var levelHaptics: Bool? = nil
+        var flashMode: String? = nil
+        var timerSeconds: Int? = nil
+        var showWaveform: Bool? = nil
+        var topBarItems: String? = nil
+        var topBarOrder: String? = nil
     }
 
     static var title: LocalizedStringResource = "使用 PixelLab 拍照"

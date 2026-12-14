@@ -1,4 +1,5 @@
 import XCTest
+import AVFoundation
 import simd
 import CoreImage
 @testable import PixelLab
@@ -238,12 +239,55 @@ extension ImagingTests {
 
 extension ImagingTests {
     func testAutoBracketSelection() {
-        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.001, capacity: 3), [0])
-        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.004, capacity: 3), [0, -2])
-        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.01, capacity: 3), [0, -1.5, -3])
+        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.0004, capacity: 3), [0])
+        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.0015, capacity: 3), [0, -2])
+        XCTAssertEqual(StackMode.auto.offsets(clipped: 0.005, capacity: 3), [0, -1.5, -3])
         XCTAssertEqual(StackMode.auto.offsets(clipped: 0.01, capacity: 2), [0, -2])
         XCTAssertEqual(StackMode.off.offsets(clipped: 1, capacity: 3), [0])
         XCTAssertEqual(StackMode.ev2.offsets(clipped: 1, capacity: 3), [0, -2])
+    }
+
+    func testLocalToneMappingContrast() throws {
+        XCTAssertNotNil(PLKernels.logLuma)
+        XCTAssertNotNil(PLKernels.tone)
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        let box = CGRect(x: 0, y: 0, width: 256, height: 128)
+        func patch(_ y: CGFloat, _ rect: CGRect) throws -> CIImage {
+            let color = try XCTUnwrap(CIColor(red: y, green: y, blue: y, alpha: 1, colorSpace: space))
+            return CIImage(color: color).cropped(to: rect)
+        }
+        // High-contrast split: dark interior on left (0.04), bright window on right (2.5) with a 2.0 detail bar inside.
+        let dark = try patch(0.04, box)
+        let bright = try patch(2.5, CGRect(x: 128, y: 0, width: 128, height: 128))
+        let detail = try patch(1.9, CGRect(x: 190, y: 0, width: 16, height: 128))
+        let scene = detail.composited(over: bright.composited(over: dark))
+        let pair = try XCTUnwrap(Developer.naturalTone(scene, exposure: 0.25, peak: 4.8, highlights: 0.75))
+        func sample(_ img: CIImage, _ x: Int) -> Float {
+            var px = [Float](repeating: 0, count: 4)
+            Developer.ctx.render(img, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: x, y: 64, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+            return px[1]
+        }
+        // Highlight detail inside the bright window remains clearly separated (not dead white).
+        let windowBg = sample(pair.sdr, 160)
+        let windowDetail = sample(pair.sdr, 198)
+        XCTAssertLessThan(windowBg, 0.94)
+        XCTAssertGreaterThan(windowBg - windowDetail, 0.025)
+        // Shadow side near the bright boundary stays lifted cleanly without dark halo dip.
+        let farShadow = sample(pair.sdr, 32)
+        let edgeShadow = sample(pair.sdr, 120)
+        XCTAssertGreaterThan(farShadow, 0.015)
+        XCTAssertGreaterThan(edgeShadow, farShadow * 0.90)
+    }
+
+    func testPreviewOverlayKernels() throws {
+        XCTAssertNotNil(PLKernels.focusPeaking)
+        XCTAssertNotNil(PLKernels.highlightZebra)
+        let rect = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let hot = CIImage(color: .white).cropped(to: rect)
+        let zebra = try XCTUnwrap(PLKernels.highlightZebra?.apply(extent: rect, roiCallback: { _, r in r }, arguments: [hot, Float(0.95), Float(0)]))
+        var px = [Float](repeating: 0, count: 4)
+        Developer.ctx.render(zebra, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 1, y: 1, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+        XCTAssertGreaterThan(px[0], 0.9)
     }
 
     func testHighlightTexture() throws {

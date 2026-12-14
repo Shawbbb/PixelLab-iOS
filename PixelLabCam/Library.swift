@@ -1,10 +1,114 @@
 import SwiftUI
 import CoreImage
 import ImageIO
+import UIKit
+import UniformTypeIdentifiers
 
 extension Look {
     static var choices: [Look] { [.natural] + GRLooks.shared.entries.map { .gr($0.id) } }
 }
+
+// MARK: - True EDR / HDR Image View (iOS 17+ UIImageReader + preferredImageDynamicRange = .high)
+
+private struct HDRImageView: UIViewRepresentable {
+    let image: UIImage?
+    var contentMode: UIView.ContentMode = .scaleAspectFit
+
+    var standard = false
+
+    func makeUIView(context: Context) -> UIImageView {
+        let iv = UIImageView()
+        iv.preferredImageDynamicRange = standard ? .standard : .high
+        iv.contentMode = contentMode
+        iv.clipsToBounds = true
+        iv.backgroundColor = .clear
+        iv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        iv.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        return iv
+    }
+
+    func updateUIView(_ uiView: UIImageView, context: Context) {
+        uiView.preferredImageDynamicRange = standard ? .standard : .high
+        uiView.contentMode = contentMode
+        uiView.image = image
+    }
+}
+
+enum HDRLoader {
+    private static let thumbCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 260
+        return c
+    }()
+
+    /// Decodes a HEIC file preserving its ISO / Apple HDR Gain Map for true EDR display (detail view only).
+    static func loadHDR(from url: URL, maxSide: CGFloat = 2400) -> UIImage? {
+        var cfg = UIImageReader.Configuration()
+        cfg.prefersHighDynamicRange = true
+        cfg.preparesImagesForDisplay = true
+        cfg.pixelsPerInch = 0
+        if maxSide > 0 { cfg.preferredThumbnailSize = CGSize(width: maxSide, height: maxSide) }
+        if let img = UIImageReader(configuration: cfg).image(contentsOf: url) {
+            return img
+        }
+        return loadThumbnailSDR(from: url, size: Int(maxSide))
+    }
+
+    static func loadHDR(from data: Data) -> UIImage? {
+        var cfg = UIImageReader.Configuration()
+        cfg.prefersHighDynamicRange = true
+        cfg.preparesImagesForDisplay = true
+        return UIImageReader(configuration: cfg).image(data: data) ?? UIImage(data: data)
+    }
+
+    static func cachedThumbnail(_ url: URL) -> UIImage? {
+        thumbCache.object(forKey: "\(url.path)#320#n" as NSString)
+    }
+
+    /// Fast cached SDR thumbnail for instant scrolling in Grid & Filmstrip overviews (zero HDR overhead).
+    static func loadThumbnailSDR(from url: URL, size: Int, vertical: Bool = false) -> UIImage? {
+        let key = "\(url.path)#\(size)#\(vertical ? "v" : "n")" as NSString
+        if let cached = thumbCache.object(forKey: key) { return cached }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: size,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let original = UIImage(cgImage: cg)
+        if vertical && size == 480 {
+            // The grid can use the very same pixel buffer on the reverse transition.
+            thumbCache.setObject(original, forKey: "\(url.path)#320#n" as NSString)
+        }
+        let img = vertical ? original.sensorOrientedVertical() : original
+        thumbCache.setObject(img, forKey: key)
+        return img
+    }
+}
+
+extension UIImage {
+    /// Rotates landscape images 90° clockwise so every filmstrip frame shares the unified vertical 3:2 CMOS orientation.
+    func sensorOrientedVertical() -> UIImage {
+        guard size.width > size.height * 1.02 else { return self }
+        guard let cg = cgImage else { return self }
+        let nextOrient: UIImage.Orientation
+        switch imageOrientation {
+        case .up: nextOrient = .right
+        case .right: nextOrient = .down
+        case .down: nextOrient = .left
+        case .left: nextOrient = .up
+        case .upMirrored: nextOrient = .rightMirrored
+        case .rightMirrored: nextOrient = .downMirrored
+        case .downMirrored: nextOrient = .leftMirrored
+        case .leftMirrored: nextOrient = .upMirrored
+        @unknown default: nextOrient = .right
+        }
+        return UIImage(cgImage: cg, scale: scale, orientation: nextOrient)
+    }
+}
+
+// MARK: - Look Picker
 
 struct LookPicker: View {
     let preview: LivePreview
@@ -62,6 +166,8 @@ struct LookPicker: View {
     }
 }
 
+// MARK: - Recipe & Multi-Version Shot Model
+
 struct Recipe: Codable {
     var settings: DevelopSettings
     var pro: Bool
@@ -85,33 +191,81 @@ struct Recipe: Codable {
     }
 }
 
-struct Shot: Identifiable, Hashable {
-    let id: URL
-    var stem: URL { id.deletingPathExtension() }
-    var raw: URL { stem.appendingPathExtension("dng") }
-    var hasRaw: Bool { FileManager.default.fileExists(atPath: raw.path) }
+struct ShotVersion: Identifiable, Hashable {
+    let url: URL
+    let label: String
+    let order: Int
+    var id: URL { url }
     var recipe: Recipe? {
-        guard let data = try? Data(contentsOf: stem.appendingPathExtension("json")) else { return nil }
+        guard let data = try? Data(contentsOf: url.deletingPathExtension().appendingPathExtension("json")) else { return nil }
         return try? JSONDecoder().decode(Recipe.self, from: data)
     }
+}
+
+struct Shot: Identifiable, Hashable {
+    let id: URL
+    var versions: [ShotVersion] = []
+
+    var stem: URL { id.deletingPathExtension() }
+    var baseStemName: String { Self.baseStem(of: id) }
+    var baseStemURL: URL { id.deletingLastPathComponent().appendingPathComponent(baseStemName) }
+    var raw: URL { baseStemURL.appendingPathExtension("dng") }
+    var hasRaw: Bool { FileManager.default.fileExists(atPath: raw.path) }
+    var displayURL: URL { versions.last?.url ?? id }
+    var recipe: Recipe? {
+        if let v = versions.last?.recipe { return v }
+        guard let data = try? Data(contentsOf: baseStemURL.appendingPathExtension("json")) else { return nil }
+        return try? JSONDecoder().decode(Recipe.self, from: data)
+    }
+
+    static func baseStem(of url: URL) -> String {
+        let name = url.deletingPathExtension().lastPathComponent
+        if let range = name.range(of: #"_v\d+$"#, options: .regularExpression) {
+            return String(name[..<range.lowerBound])
+        }
+        return name
+    }
+
+    private static func versionOrder(of url: URL) -> (Int, String) {
+        let name = url.deletingPathExtension().lastPathComponent
+        if let range = name.range(of: #"_v(\d+)$"#, options: .regularExpression) {
+            let numStr = name[range].dropFirst(2)
+            let n = Int(numStr) ?? 2
+            return (n, "v\(n)")
+        }
+        return (1, "原片")
+    }
+
+    /// Groups all versions (`<base>.heic`, `<base>_v2.heic`, …) under one Shot and sorts strictly
+    /// by original capture timestamp (`PL_yyyyMMdd_HHmmss`, newest first).
     static func list() -> [Shot] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: Developer.docs, includingPropertiesForKeys: nil)) ?? []
-        return urls.filter { $0.pathExtension == "heic" && $0.lastPathComponent.hasPrefix("PL_") }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }.map { Shot(id: $0) }
+        let primaries = urls.filter { u in
+            let n = u.lastPathComponent
+            return u.pathExtension == "heic" && n.hasPrefix("PL_") && !n.hasSuffix("_apple.heic")
+        }
+        var grouped: [String: [URL]] = [:]
+        for u in primaries {
+            grouped[baseStem(of: u), default: []].append(u)
+        }
+        return grouped.keys.sorted(by: >).compactMap { base in
+            guard let list = grouped[base], !list.isEmpty else { return nil }
+            let vers = list.map { u -> ShotVersion in
+                let (ord, lbl) = versionOrder(of: u)
+                return ShotVersion(url: u, label: lbl, order: ord)
+            }.sorted { $0.order < $1.order }
+            let primaryURL = vers.first?.url ?? list[0]
+            return Shot(id: primaryURL, versions: vers)
+        }
     }
 
     func image(_ size: Int) -> UIImage? {
-        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                     kCGImageSourceThumbnailMaxPixelSize: size,
-                                     kCGImageSourceCreateThumbnailWithTransform: true]
-        guard let src = CGImageSourceCreateWithURL(id as CFURL, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
-        return UIImage(cgImage: cg)
+        HDRLoader.loadThumbnailSDR(from: displayURL, size: size)
     }
 
     func job(_ d: DevelopSettings) throws -> CaptureJob {
         let r = recipe
-        let front = r?.front ?? id.lastPathComponent.contains("_front")
+        let front = r?.front ?? baseStemName.contains("_front")
         let lens: Lens = front ? .front : (r?.zoom == 2 ? .back2x : .back1x)
         let job = CaptureJob(pipeline: (r?.pro ?? front) ? .proRAW : .raw, lens: lens,
                              develop: d, mirrored: r?.mirrored ?? false, crop: r?.crop)
@@ -122,7 +276,7 @@ struct Shot: Identifiable, Hashable {
         job.rawFrames = [(data, r?.exposures.first ?? 0)]
         if let r {
             for i in r.exposures.indices.dropFirst() {
-                let url = stem.deletingLastPathComponent().appendingPathComponent(stem.lastPathComponent + "_b\(i).dng")
+                let url = baseStemURL.deletingLastPathComponent().appendingPathComponent(baseStemName + "_b\(i).dng")
                 job.rawFrames.append((try Data(contentsOf: url, options: .mappedIfSafe), r.exposures[i]))
             }
         }
@@ -130,42 +284,226 @@ struct Shot: Identifiable, Hashable {
     }
 }
 
+// MARK: - Photo Library (Grid Mode & Light Table Filmstrip Mode)
+
 struct PhotoLibrary: View {
     @Environment(\.dismiss) var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("galleryStyle") private var galleryStyle: GalleryStyle = .grid
+    @State private var gridSource: URL?
+    @State private var gridWidth: CGFloat = 0
+    @State private var expanded = false
+    @State private var closing = false
+    @State private var gridEdit: Shot?
+
+    private var gridShot: Shot? {
+        guard let gridSource else { return nil }
+        return shots.first { $0.id == gridSource }
+    }
+
+    private func closeGridPhoto() {
+        guard !closing else { return }
+        closing = true
+        withAnimation(.smooth(duration: 0.29), completionCriteria: .removed) {
+            expanded = false
+        } completion: {
+            gridSource = nil
+            closing = false
+        }
+    }
+
+    private var title: String {
+        if let gridShot { return gridShot.baseStemName.prefix(18).replacingOccurrences(of: "PL_", with: "") }
+        if zoomedFilmShot != nil { return "胶卷观片" }
+        return galleryStyle == .filmstrip ? "胶卷看片台" : "照片与冲洗"
+    }
+
     @State private var shots = [Shot]()
+    @State private var selecting = false
+    @State private var selectedIDs: Set<URL> = []
+    @State private var zoomedFilmShot: Shot? = nil
+    @State private var rawEditShot: Shot? = nil
+
+    private func switchGallery() {
+        PLHaptics.selection()
+        galleryStyle = galleryStyle == .grid ? .filmstrip : .grid
+    }
+
+    private func toggleSelectionMode() {
+        PLHaptics.selection()
+        withAnimation(.snappy(duration: 0.2)) {
+            selecting.toggle()
+            if !selecting { selectedIDs.removeAll() }
+        }
+    }
+
+    private static let columns = 3
+    private static let spacing: CGFloat = 3
+
+    private func gridTile(_ shot: Shot) -> some View {
+        let checked = selectedIDs.contains(shot.id)
+        return Button {
+            guard selecting else { gridSource = shot.id; return }
+            PLHaptics.selection()
+            if checked { selectedIDs.remove(shot.id) } else { selectedIDs.insert(shot.id) }
+        } label: {
+            Tile(shot: shot)
+                .overlay(alignment: .bottomTrailing) {
+                    if selecting {
+                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 23, weight: .semibold))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(checked ? Color.black : .white, Color.yellow)
+                            .background(.black.opacity(0.35), in: Circle())
+                            .shadow(color: .black.opacity(0.45), radius: 1)
+                            .padding(6)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(checked ? .isSelected : [])
+        .accessibilityIdentifier("shot-" + shot.id.lastPathComponent)
+        .anchorPreference(key: GridAnchor.self, value: .bounds) { gridSource == shot.id ? $0 : nil }
+        .id(shot.id)
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3), spacing: 3) {
-                    ForEach(shots) { shot in
-                        NavigationLink(value: shot) { Tile(shot: shot) }
-                            .accessibilityIdentifier("shot-" + shot.id.lastPathComponent)
+            ZStack {
+                if shots.isEmpty {
+                    Color.black.ignoresSafeArea()
+                        .overlay {
+                            ContentUnavailableView("暂无照片", systemImage: "photo", description: Text("拍摄后可在这里查看，保留 DNG 可再次冲洗。"))
+                        }
+                } else if galleryStyle == .filmstrip {
+                    FilmstripLightTableContainer(
+                        shots: shots,
+                        selecting: selecting,
+                        selectedIDs: $selectedIDs,
+                        zoomedShot: $zoomedFilmShot,
+                        onOpenRawEdit: { shot in rawEditShot = shot }
+                    )
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.06, anchor: .bottom)))
+                    .zIndex(1)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing), count: Self.columns), spacing: Self.spacing) {
+                                ForEach(shots) { shot in
+                                    gridTile(shot)
+                                }
+                            }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+                            .gesture(GridBrush(enabled: selecting && gridSource == nil,
+                                               width: gridWidth, columns: Self.columns, spacing: Self.spacing,
+                                               shots: shots, selected: $selectedIDs))
+                        }
+                        .background(Color.black)
+                        .allowsHitTesting(gridSource == nil)
+                        .accessibilityHidden(gridSource != nil)
+                        .overlayPreferenceValue(GridAnchor.self) { anchor in
+                            if let shot = gridShot {
+                                GeometryReader { proxy in
+                                    GridReviewPager(shots: shots, source: $gridSource, current: shot,
+                                                    target: anchor.map { proxy[$0].offsetBy(
+                                                        dx: proxy.frame(in: .global).minX,
+                                                        dy: proxy.frame(in: .global).minY)
+                                                    } ?? .zero,
+                                                    expanded: expanded, close: closeGridPhoto,
+                                                    edit: { gridEdit = $0 })
+                                        .task {
+                                            // Wait for the selected page to lay out at the tile before expanding.
+                                            try? await Task.sleep(for: .milliseconds(32))
+                                            guard !Task.isCancelled, !closing else { return }
+                                            withAnimation(.smooth(duration: 0.32)) { expanded = true }
+                                        }
+                                }
+                                .transition(.identity)
+                            }
+                        }
+                        .onChange(of: gridSource) { _, id in
+                            if let id { proxy.scrollTo(id) }
+                        }
+                    }
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
+                }
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .background(Color.black.ignoresSafeArea())
+            .toolbar(.hidden, for: .bottomBar)
+            .animation(.easeInOut(duration: reduceMotion ? 0.18 : 0.34), value: galleryStyle)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if gridSource != nil {
+                        Button(action: closeGridPhoto) { Image(systemName: "chevron.left") }
+                            .accessibilityLabel("返回照片与冲洗")
+                    } else if zoomedFilmShot != nil {
+                        Button {
+                            PLHaptics.impact(.light)
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { zoomedFilmShot = nil }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left")
+                                Text("总览")
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 12) {
+                            Button(action: switchGallery) {
+                                Image(systemName: galleryStyle == .filmstrip ? "square.grid.3x3" : "film")
+                            }
+                            .accessibilityLabel("切换图库样式")
+
+                            if !shots.isEmpty {
+                                Button(selecting ? "取消(\(selectedIDs.count))" : "多选", action: toggleSelectionMode)
+                                    .font(.subheadline.weight(.medium))
+                            }
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if let gridShot {
+                        ShareLink(item: gridShot.displayURL) {
+                            Label("分享原片", systemImage: "square.and.arrow.up")
+                        }
+                    } else if selecting, !selectedIDs.isEmpty {
+                        ShareLink(items: shots.filter { selectedIDs.contains($0.id) }.map(\.displayURL)) {
+                            Image(systemName: "square.and.arrow.up")
+                        }.accessibilityLabel("分享选中照片")
+                    } else if zoomedFilmShot == nil {
+                        Button("完成") { dismiss() }.fontWeight(.semibold)
                     }
                 }
             }
-            .background(Color.black)
-            .overlay {
-                if shots.isEmpty { ContentUnavailableView("暂无照片", systemImage: "photo", description: Text("拍摄后可在这里查看，保留 DNG 可再次冲洗。")) }
+            .navigationDestination(item: $gridEdit) { shot in
+                Review(shot: shot, startEditing: true, onVersionsChanged: { shots = Shot.list() })
             }
-            .navigationTitle("照片与冲洗").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }.fontWeight(.semibold)
-                }
+            .navigationDestination(item: $rawEditShot) { shot in
+                Review(shot: shot, onVersionsChanged: { shots = Shot.list() })
             }
-            .navigationDestination(for: Shot.self) { shot in Review(shot: shot) }
             .onAppear { shots = Shot.list() }
         }
+        // A detail swipe belongs to the inner zoom transition, even for a fast flick.
+        .interactiveDismissDisabled(gridSource != nil || zoomedFilmShot != nil || rawEditShot != nil)
         .preferredColorScheme(.dark)
         .tint(.yellow)
     }
 
+    /// Overview tile: fast cached SDR thumbnail only (zero HDR overhead in overview).
     struct Tile: View {
         let shot: Shot
         @State var image: UIImage?
         var body: some View {
             Color.white.opacity(0.08).aspectRatio(1, contentMode: .fit)
-                .overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
+                .overlay {
+                    if let image = image ?? HDRLoader.cachedThumbnail(shot.displayURL) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    }
+                }
                 .clipped()
                 .overlay(alignment: .bottomLeading) {
                     if shot.hasRaw {
@@ -177,25 +515,1042 @@ struct PhotoLibrary: View {
                             .padding(4)
                     }
                 }
-                .task(id: shot.id) { image = await Task.detached { [shot] in shot.image(320) }.value }
+                .overlay(alignment: .topTrailing) {
+                    if shot.versions.count > 1 {
+                        Text("\(shot.versions.count)版")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(.black.opacity(0.72), in: Capsule())
+                            .foregroundStyle(.white)
+                            .padding(4)
+                    }
+                }
+                .task(id: shot.displayURL) {
+                    let url = shot.displayURL
+                    image = await Task.detached(priority: .userInitiated) {
+                        HDRLoader.loadThumbnailSDR(from: url, size: 320)
+                    }.value
+                }
         }
     }
 }
 
+// MARK: - Grid Detail Pager (True HDR Preview + Left/Right Swipe Between Photos)
+
+/// The initial direction distinguishes a selection stroke from a normal scroll.
+/// Apply the range to the original selection so reversing the drag restores it.
+private struct GridBrush: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let width: CGFloat
+    let columns: Int
+    let spacing: CGFloat
+    let shots: [Shot]
+    @Binding var selected: Set<URL>
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var initial = Set<URL>()
+        var start = 0
+        var last: Int?
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let pan = gesture as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.x) > abs(v.y)
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let scroll = other.view as? UIScrollView else { return false }
+            return other === scroll.panGestureRecognizer
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        pan.isEnabled = enabled
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        pan.isEnabled = enabled
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        guard enabled, width > 0, !shots.isEmpty else { return }
+        let state = context.coordinator
+        let pitch = (width + spacing) / CGFloat(columns)
+        func index(_ point: CGPoint) -> Int {
+            let column = min(columns - 1, max(0, Int((point.x + spacing / 2) / pitch)))
+            let row = max(0, Int((point.y + spacing / 2) / pitch))
+            return min(shots.count - 1, row * columns + column)
+        }
+        let point = context.converter.localLocation
+        switch pan.state {
+        case .began:
+            let d = context.converter.localTranslation ?? .zero
+            state.start = index(CGPoint(x: point.x - d.x, y: point.y - d.y))
+            state.initial = selected
+            state.last = nil
+            PLHaptics.selection()
+        case .changed: break
+        case .cancelled, .failed:
+            selected = state.initial
+            return
+        default: return
+        }
+        let end = index(point)
+        guard state.last != end, shots.indices.contains(state.start) else { return }
+        state.last = end
+        let range = min(state.start, end)...max(state.start, end)
+        let ids = shots[range].map(\.id)
+        selected = state.initial.contains(shots[state.start].id)
+            ? state.initial.subtracting(ids) : state.initial.union(ids)
+    }
+}
+
+private struct GridAnchor: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// Keep the current page and both neighbours decoded for the lifetime of the pager.
+/// Changing direction should never replace a loaded image with its SDR thumbnail.
+@MainActor @Observable
+private final class GridPhotoStore {
+    private(set) var images: [URL: UIImage] = [:]
+
+    func prepare(_ shots: [Shot], around id: URL) async {
+        guard let index = shots.firstIndex(where: { $0.id == id }) else { return }
+        let urls = [index, index + 1, index - 1].filter { shots.indices.contains($0) }.map { shots[$0].displayURL }
+        images = images.filter { urls.contains($0.key) }
+        await withTaskGroup(of: (URL, UIImage?).self) { group in
+            for url in urls where images[url] == nil {
+                group.addTask(priority: url == urls.first ? .userInitiated : .utility) {
+                    guard !Task.isCancelled else { return (url, nil) }
+                    return (url, HDRLoader.loadHDR(from: url, maxSide: 2400))
+                }
+            }
+            for await (url, image) in group {
+                guard !Task.isCancelled else { return }
+                images[url] = image
+            }
+        }
+    }
+}
+
+private struct GridReviewPager: View {
+    let shots: [Shot]
+    @Binding var source: URL?
+    let current: Shot
+    let target: CGRect
+    let expanded: Bool
+    let close: () -> Void
+    let edit: (Shot) -> Void
+    @GestureState private var drag = CGSize.zero
+    @State private var store = GridPhotoStore()
+    @State private var revealed = false
+
+    var body: some View {
+        let progress = min(1, drag.height / 240)
+        let opacity = expanded ? 1 - progress : 0
+        ZStack {
+            // Only the transparent pager travels. The black scrim stays screen-sized.
+            Color.black.ignoresSafeArea().opacity(opacity)
+            TabView(selection: Binding(get: { current.id }, set: { if expanded { source = $0 } })) {
+                ForEach(shots) { shot in
+                    SingleHDRPhotoPage(shot: shot, onEditRaw: { edit(shot) },
+                                       target: target, expanded: expanded,
+                                       prepared: store.images[shot.displayURL],
+                                       hdrAmount: revealed && expanded ? 1 - progress : 0,
+                                       controlsOpacity: max(0, opacity * 4 - 3))
+                        .opacity(expanded || current.id == shot.id ? 1 : 0)
+                        .tag(shot.id)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .scaleEffect(expanded ? 1 - 0.2 * progress : 1)
+            .offset(expanded ? drag : .zero)
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 10).updating($drag) { value, state, _ in
+            let d = value.translation
+            if d.height > abs(d.width) * 1.25 { state = d }
+        }.onEnded { value in
+            let d = value.translation
+            guard expanded, d.height > abs(d.width) * 1.25, d.height > 30,
+                  d.height > 120 || value.velocity.height > 650 else { return }
+            close()
+        })
+        .animation(.smooth(duration: 0.29), value: drag == .zero)
+        .task(id: current.id) { await store.prepare(shots, around: current.id) }
+        .onChange(of: current.id) { _, _ in revealed = true }
+        .onChange(of: expanded && store.images[current.displayURL] != nil, initial: true) { _, ready in
+            guard ready, !revealed else { return }
+            withAnimation(.easeInOut(duration: 0.42)) { revealed = true }
+        }
+    }
+}
+
+private struct SingleHDRPhotoPage: View {
+    let shot: Shot
+    let onEditRaw: () -> Void
+    let target: CGRect
+    let expanded: Bool
+    let prepared: UIImage?
+    let hdrAmount: CGFloat
+    let controlsOpacity: CGFloat
+    @State private var activeVersionURL: URL?
+    @State private var version: (url: URL, image: UIImage)?
+    @State private var zoom: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+
+    private var versions: [ShotVersion] {
+        shot.versions.isEmpty ? [ShotVersion(url: shot.id, label: "原片", order: 1)] : shot.versions
+    }
+    private var currentURL: URL { activeVersionURL ?? shot.displayURL }
+    private var hdrImage: UIImage? {
+        currentURL == shot.displayURL ? prepared : (version?.url == currentURL ? version?.image : nil)
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if versions.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(versions) { v in
+                            let sel = v.url == currentURL
+                            Button {
+                                PLHaptics.selection()
+                                activeVersionURL = v.url
+                            } label: {
+                                Text(v.label)
+                                    .font(.system(size: 12, weight: sel ? .bold : .medium, design: .rounded))
+                                    .foregroundStyle(sel ? .black : .white.opacity(0.85))
+                                    .padding(.horizontal, 12).padding(.vertical, 5)
+                                    .background(sel ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                .padding(.top, 4)
+                .opacity(controlsOpacity)
+            }
+
+            Color.clear
+                .overlay {
+                    GeometryReader { geo in
+                        if let image = hdrImage ?? HDRLoader.cachedThumbnail(currentURL) {
+                            let area = geo.frame(in: .global)
+                            let fit = min(area.width / image.size.width, area.height / image.size.height)
+                            let full = expanded || target.isEmpty
+                            ZStack {
+                                HDRImageView(image: image, contentMode: .scaleAspectFill, standard: true)
+                                HDRImageView(image: image, contentMode: .scaleAspectFill)
+                                    .opacity(hdrAmount)
+                            }
+                                .frame(width: full ? image.size.width * fit : target.width,
+                                       height: full ? image.size.height * fit : target.height)
+                                .scaleEffect(full ? max(1, min(6, zoom * pinch)) : 1)
+                                .position(x: full ? geo.size.width / 2 : target.midX - area.minX,
+                                          y: full ? geo.size.height / 2 : target.midY - area.minY)
+                        } else {
+                            ProgressView().tint(.yellow).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                }
+                .contentShape(Rectangle())
+                .gesture(MagnifyGesture().updating($pinch) { v, s, _ in s = v.magnification }
+                    .onEnded { v in zoom = max(1, min(6, zoom * v.magnification)) })
+                .onTapGesture(count: 2) { zoom = zoom == 1 ? 2 : 1 }
+
+            Group {
+                if shot.hasRaw {
+                    Button("再次冲洗 RAW") { onEditRaw() }
+                        .font(.subheadline.weight(.semibold))
+                        .buttonStyle(.glassProminent)
+                        .tint(.yellow)
+                        .foregroundStyle(.black)
+                        .padding(.bottom, 10)
+                        .accessibilityIdentifier("editRaw")
+                } else {
+                    Text("没有配套 DNG，仅可查看成片")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.bottom, 10)
+                }
+            }.padding(.bottom, 24).opacity(controlsOpacity)
+        }
+        .task(id: currentURL) {
+            let url = currentURL
+            zoom = 1
+            guard url != shot.displayURL else { return }
+            let full = await Task.detached(priority: .userInitiated) {
+                HDRLoader.loadHDR(from: url, maxSide: 2400)
+            }.value
+            guard !Task.isCancelled, let full else { return }
+            version = (url, full)
+        }
+    }
+}
+
+// MARK: - Backlit contact sheet
+
+/// All dimensions derive from the exposed area. A crop masks the gate, never stretches it.
+private struct FilmLayout {
+    let rows: Int
+    let gate: CGFloat
+    let largeGate: CGFloat
+    let inset: CGFloat
+    let top: CGFloat
+    let gap: CGFloat
+    var strip: CGFloat { gate * 1.4 }
+    var pitch: CGFloat { gate * 1.56 }
+    var advance: CGFloat { largeGate * 1.56 }
+
+    init(_ size: CGSize) {
+        let width = max(1, size.width - 48) / 2
+        let height = max(1, size.height - 28)
+        let idealGate = width / 1.4
+        // Prefer four full frames in portrait, with fewer on short displays.
+        rows = max(1, min(4, Int(height / (min(idealGate, 105) * 1.56))))
+        gate = min(idealGate, height / (CGFloat(rows) * 1.56))
+        gap = max(16, min(32, (size.width - 2 * gate * 1.4) / 3))
+        inset = max(0, (size.width - 2 * gate * 1.4 - gap) / 2)
+        top = max(0, (size.height - CGFloat(rows) * gate * 1.56) / 2)
+        largeGate = max(1, min((size.width - 36) / 1.4, (size.height - 134) / 1.56))
+    }
+
+    func center(_ index: Int, scroll: CGFloat) -> CGPoint {
+        CGPoint(x: inset + strip / 2 + CGFloat(index / rows) * (strip + gap) - scroll,
+                y: top + (CGFloat(index % rows) + 0.5) * pitch)
+    }
+}
+
+/// One diffuser for the whole table. Multiply two feathered ramps once, so
+/// scrolling and zooming only move a cached texture, with no opaque rect or shadow.
+private enum FilmLight {
+    static let color = UIColor(red: 1, green: 0.99, blue: 0.945, alpha: 1)
+    static let spread: CGFloat = 1.15
+
+    // Keep the half-light contour fixed. Both ramps use a quarter of their
+    // original transition width, sampled at 32 intervals on each edge.
+    private static func ramp(midpoint: CGFloat, width: CGFloat) -> CGGradient {
+        var colors = [CGColor]()
+        var stops = [CGFloat]()
+        for edge in [false, true] {
+            for i in 0...32 {
+                let t = CGFloat(i) / 32
+                let opacity = t * t * (3 - 2 * t)
+                colors.append(color.withAlphaComponent(edge ? 1 - opacity : opacity).cgColor)
+                stops.append((edge ? 1 - midpoint : midpoint) + width * (t - 0.5))
+            }
+        }
+        return CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: stops)!
+    }
+
+    static let texture: UIImage = {
+        let size = CGSize(width: 1536, height: 1536)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+            let ctx = renderer.cgContext
+            let ramp = FilmLight.ramp(midpoint: (spread - 0.992) / (2 * spread), width: 0.152 / spread)
+            ctx.drawLinearGradient(ramp, start: .zero, end: CGPoint(x: size.width, y: 0), options: [])
+            ctx.setBlendMode(.destinationIn)
+            ctx.drawLinearGradient(ramp, start: .zero, end: CGPoint(x: 0, y: size.height), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
+    }()
+}
+
+private struct FilmstripLightTableContainer: View {
+    let shots: [Shot]
+    let selecting: Bool
+    @Binding var selectedIDs: Set<URL>
+    @Binding var zoomedShot: Shot?
+    let onOpenRawEdit: (Shot) -> Void
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: FilmLight.color)
+                .overlay(LinearGradient(colors: [.black.opacity(0.17), .clear, .black.opacity(0.14)],
+                                        startPoint: .topLeading, endPoint: .bottomTrailing))
+            Rectangle().strokeBorder(.black.opacity(0.38), lineWidth: 8).blur(radius: 12)
+            FilmSurface(shots: shots, selecting: selecting, selection: $selectedIDs, active: $zoomedShot)
+        }
+        .clipped()
+        .overlay {
+            if let shot = zoomedShot, let index = shots.firstIndex(where: { $0.id == shot.id }) {
+                controls(shots[index], index: index).transition(.opacity)
+            }
+        }
+        .background(Color(white: 0.055))
+    }
+
+    private func controls(_ active: Shot, index: Int) -> some View {
+        VStack {
+            Text(String(format: "%02d / %02d", index + 1, shots.count))
+                .font(.caption.monospacedDigit()).foregroundStyle(.white)
+                .padding(.horizontal, 10).padding(.vertical, 5).background(.black.opacity(0.65), in: Capsule())
+            Spacer()
+            HStack(spacing: 14) {
+                ShareLink(item: active.displayURL) { Label("分享", systemImage: "square.and.arrow.up") }
+                    .buttonStyle(.glass).tint(.white)
+                if active.hasRaw {
+                    Button { onOpenRawEdit(active) } label: {
+                        Label("RAW 冲洗", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.glassProminent).tint(.yellow).foregroundStyle(.black)
+                }
+            }
+        }
+        .padding(.top, 14)
+        .padding(.bottom, 40)
+    }
+}
+
+/// Only settled selections cross the SwiftUI boundary. The scroll offset and all
+/// intermediate film positions stay in the same UIKit coordinate space.
+private struct FilmSurface: UIViewRepresentable {
+    let shots: [Shot]
+    let selecting: Bool
+    @Binding var selection: Set<URL>
+    @Binding var active: Shot?
+
+    func makeUIView(context: Context) -> FilmTable { FilmTable() }
+    func updateUIView(_ table: FilmTable, context: Context) {
+        table.onSelect = { id in
+            if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
+        }
+        table.onFocus = { shot in
+            withAnimation(.easeOut(duration: 0.2)) { active = shot }
+        }
+        table.configure(shots, selecting: selecting, selection: selection, active: active)
+    }
+}
+
+private final class FilmTable: UIView, UIScrollViewDelegate {
+    private let scroll = UIScrollView()
+    private let shade = UIView()
+    private let lamp = UIImageView(image: FilmLight.texture)
+    private var cells = [Int: FilmFrame]()
+    private var preparedColumns: Range<Int>?
+    private var shots = [Shot]()
+    private var selecting = false
+    private var selection = Set<URL>()
+    var onFocus: ((Shot?) -> Void)?
+    var onSelect: ((URL) -> Void)?
+
+    private var target: Int?
+    private var anchor = 0
+    private var position: CGFloat = 0
+    private var zoom: CGFloat = 0
+    private var startPosition: CGFloat = 0
+    private var returnDirection: CGFloat = 0
+    private var startZoom: CGFloat = 1
+    private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(dragFilm))
+    private var link: CADisplayLink?
+    private var motion: (time: CFTimeInterval, duration: Double, zoom: CGFloat, position: CGFloat)?
+    private var layout: FilmLayout { FilmLayout(bounds.size) }
+
+    init() {
+        super.init(frame: .zero)
+        clipsToBounds = true
+        shade.backgroundColor = .black
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.decelerationRate = .normal
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.scrollsToTop = false
+        scroll.delegate = self
+        addSubview(shade)
+        addSubview(lamp)
+        addSubview(scroll)
+        pan.isEnabled = false
+        addGestureRecognizer(pan)
+        accessibilityIdentifier = "filmTransport"
+        accessibilityTraits = .adjustable
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            stop()
+            zoom = target == nil ? 0 : 1
+            position = CGFloat(target ?? 0)
+        }
+    }
+
+    func configure(_ items: [Shot], selecting: Bool, selection: Set<URL>, active: Shot?) {
+        let changed = self.selecting != selecting || self.selection != selection
+        self.shots = items
+        self.selecting = selecting
+        self.selection = selection
+        let next = active.flatMap { shot in items.firstIndex { $0.id == shot.id } }
+        if next != target {
+            focus(next, notify: false)
+        } else if changed {
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.render()
+            }
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !bounds.isEmpty else { return }
+        let l = layout
+        let columns = (shots.count + l.rows - 1) / l.rows
+        scroll.frame = bounds
+        scroll.contentSize = CGSize(width: max(bounds.width, 2 * l.inset + CGFloat(columns) * (l.strip + l.gap) - l.gap),
+                                    height: bounds.height)
+        shade.frame = bounds
+        render()
+    }
+
+    private func columns(_ l: FilmLayout) -> Range<Int> {
+        let offset = scroll.contentOffset.x
+        let span = l.strip + l.gap
+        let left = max(0, Int((offset - l.inset) / span) - 1)
+        let right = Int((offset + bounds.width) / span) + 2
+        return left..<max(left, right)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // UIScrollView moves existing layers. Only prepare views when the buffer changes.
+        guard !bounds.isEmpty, target == nil, zoom == 0, preparedColumns != columns(layout) else { return }
+        render()
+    }
+
+    private func choose(_ i: Int) {
+        guard target == nil, zoom == 0, shots.indices.contains(i) else { return }
+        PLHaptics.selection()
+        if selecting { onSelect?(shots[i].id) }
+        else { focus(i) }
+    }
+
+    private func focus(_ next: Int?, notify: Bool = true) {
+        let opening = target == nil
+        if let next {
+            guard shots.indices.contains(next) else { return }
+            if opening {
+                scroll.setContentOffset(scroll.contentOffset, animated: false)
+                scroll.isScrollEnabled = false
+                position = CGFloat(next)
+            }
+            anchor = next
+            accessibilityLabel = "第 \(next + 1) 帧，共 \(shots.count) 帧"
+        }
+        target = next
+        isAccessibilityElement = next != nil
+        pan.isEnabled = next != nil
+        if notify { onFocus?(next.map { shots[$0] }) }
+        // Continue from the finger's progress instead of replaying a full close.
+        animate(duration: next == nil ? 0.13 + 0.18 * Double(zoom) : (opening ? 0.36 : 0.31))
+    }
+
+    override func accessibilityIncrement() { if let target { focus(target + 1) } }
+    override func accessibilityDecrement() { if let target { focus(target - 1) } }
+
+    // When crossing a column, move the hidden contact sheet just enough to
+    // keep the new return destination in view. Never snap a free scroll.
+    private func revealAnchor() {
+        let l = layout
+        let x = l.center(anchor, scroll: 0).x
+        let margin = l.strip / 2 + l.inset
+        let offset = max(x + margin - bounds.width, min(scroll.contentOffset.x, x - margin))
+        scroll.contentOffset.x = max(0, min(offset, scroll.contentSize.width - bounds.width))
+    }
+
+    @objc private func dragFilm(_ gesture: UIPanGestureRecognizer) {
+        guard let target else { return }
+        let d = gesture.translation(in: self)
+        let v = gesture.velocity(in: self)
+        let pitch = layout.advance
+        switch gesture.state {
+        case .began:
+            stop()
+            returnDirection = abs(v.x) > abs(v.y) ? (v.x < 0 ? -1 : 1) : 0
+            startZoom = zoom
+            startPosition = position
+            if returnDirection != 0 && zoom == 1 { revealAnchor() }
+        case .changed:
+            if returnDirection != 0 {
+                zoom = min(1, max(0, startZoom - returnDirection * d.x / (bounds.width * 0.76)))
+            } else {
+                let p = startPosition - d.y / pitch
+                let bounded = max(0, min(CGFloat(shots.count - 1), p))
+                position = bounded + (p - bounded) * 0.13
+            }
+            render()
+        case .ended:
+            if returnDirection != 0 {
+                let distance = returnDirection * d.x
+                if distance > 80 || distance + returnDirection * v.x * 0.12 > 160 { focus(nil) }
+                else { animate(duration: 0.24) }
+            } else {
+                let step = abs(v.y) > 500 ? -v.y : -d.y
+                let next = target + (step > 0 ? 1 : -1)
+                if (abs(d.y) > pitch * 0.20 || abs(v.y) > 500), shots.indices.contains(next) {
+                    PLHaptics.selection()
+                    focus(next)
+                } else { animate(duration: 0.24) }
+            }
+        case .cancelled, .failed: animate(duration: 0.24)
+        default: break
+        }
+    }
+
+    private func stop() {
+        link?.invalidate()
+        link = nil
+        motion = nil
+    }
+
+    private func animate(duration: Double) {
+        stop()
+        if zoom == 1 { revealAnchor() }
+        motion = (CACurrentMediaTime(), UIAccessibility.isReduceMotionEnabled ? 0.12 : duration, zoom, position)
+        let display = CADisplayLink(target: self, selector: #selector(step(_:)))
+        display.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        display.add(to: .main, forMode: .common)
+        link = display
+        render()
+    }
+
+    @objc private func step(_ display: CADisplayLink) {
+        guard let motion else { return }
+        let t = min(1, max(0, (display.targetTimestamp - motion.time) / motion.duration))
+        let ease = 1 - (1 - t) * (1 - t) * (1 - t)
+        let endZoom: CGFloat = target == nil ? 0 : 1
+        let z = motion.zoom == 0 || endZoom == 0 ? t * t * (3 - 2 * t) : ease
+        zoom = motion.zoom + (endZoom - motion.zoom) * z
+        position = motion.position + (CGFloat(anchor) - motion.position) * ease
+        if t >= 1 {
+            stop()
+            zoom = endZoom
+            position = CGFloat(anchor)
+            scroll.isScrollEnabled = target == nil
+        }
+        render()
+    }
+
+    private func render() {
+        guard !bounds.isEmpty, !shots.isEmpty else { return }
+        let l = layout
+        let offset = scroll.contentOffset.x
+        let visibleColumns = columns(l)
+        preparedColumns = visibleColumns
+        let first = min(shots.count, visibleColumns.lowerBound * l.rows)
+        let last = min(shots.count, visibleColumns.upperBound * l.rows)
+        var needed = Set(first..<last)
+        if target != nil || zoom > 0 {
+            let middle = max(0, min(shots.count - 1, Int(position.rounded())))
+            needed.formUnion(max(0, middle - 2)...min(shots.count - 1, middle + 2))
+        }
+        for i in cells.keys where !needed.contains(i) {
+            cells[i]?.glow.removeFromSuperview()
+            cells.removeValue(forKey: i)?.removeFromSuperview()
+        }
+
+        shade.alpha = selecting ? 0.76 : 0.96 * zoom
+        lamp.alpha = zoom
+        let gate = l.gate + (l.largeGate - l.gate) * zoom
+        let source = l.center(anchor, scroll: offset)
+        let cx = source.x + (bounds.midX - source.x) * zoom
+        // The navigation bar is outside the table. Use the window midpoint for
+        // both the transported frame and its diffuser, even during rotation.
+        let screenY = window.map { convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), from: $0).y } ?? bounds.midY
+        let cy = source.y + (screenY - source.y) * zoom
+        // Move one full-size light with the selected frame on entry/exit.
+        // During transport cx/cy stay fixed while the strip slides past them.
+        let light = CGRect(x: cx - l.largeGate * 0.7 * FilmLight.spread,
+                           y: cy - l.advance * 0.5 * FilmLight.spread,
+                           width: l.largeGate * 1.4 * FilmLight.spread, height: l.advance * FilmLight.spread)
+        lamp.frame = light
+        for i in needed {
+            let shot = shots[i]
+            let cell: FilmFrame
+            if let existing = cells[i] { cell = existing }
+            else {
+                cell = FilmFrame(number: i + 1)
+                cell.activate = { [weak self] in self?.choose(i) }
+                // Keep overlapping pools below every strip, including neighbouring frames.
+                scroll.insertSubview(cell.glow, at: 0)
+                scroll.addSubview(cell)
+                cells[i] = cell
+            }
+            let sameStrip = i / l.rows == anchor / l.rows
+            let origin = l.center(i, scroll: offset)
+            let inReel = sameStrip || zoom >= 0.55
+            let y: CGFloat
+            let x: CGFloat
+            if inReel {
+                x = cx
+                y = cy + (CGFloat(i) - position) * gate * 1.56
+            } else {
+                // Until they leave the table, neighbouring strips share the
+                // selected strip’s transform, including its inter-column spacing.
+                let scale = gate / l.gate
+                x = cx + (origin.x - source.x) * scale
+                y = cy + (origin.y - source.y) * scale
+            }
+            let visible = sameStrip ? 1 : (inReel ? (zoom - 0.55) / 0.45 : 1 - zoom / 0.55)
+            let selected = selection.contains(shot.id)
+            // Retain buffered thumbnails, but don't transform or composite offscreen
+            // strips during zoom. Refresh them all before free scrolling resumes.
+            let offscreen = abs(x - bounds.midX) > bounds.width / 2 + gate * 0.71
+                || abs(y - bounds.midY) > bounds.height / 2 + gate * 0.79
+            let detail = zoom > 0 && abs(CGFloat(i) - position) < 1.75
+            if zoom > 0 && offscreen && !detail {
+                cell.alpha = 0
+                cell.endDetail()
+                continue
+            }
+            cell.alpha = visible
+            cell.center = CGPoint(x: x + offset, y: y)
+            cell.transform = CGAffineTransform(scaleX: gate / FilmFrame.unit, y: gate / FilmFrame.unit)
+            if selected {
+                cell.glow.bounds.size = CGSize(width: l.strip * FilmLight.spread, height: l.pitch * FilmLight.spread)
+                cell.glow.center = cell.center
+            }
+            cell.show(shot, selected: selected, dim: selecting && !selected,
+                      detail: detail, exposure: zoom,
+                      light: light.offsetBy(dx: offset, dy: 0), opening: i == anchor && motion?.zoom == 0)
+        }
+    }
+}
+
+/// One physical frame for both layouts. Both exposures use the same decoded
+/// image, geometry and layer transaction. Only the aperture mask moves locally.
+private final class FilmFrame: UIView {
+    static let unit: CGFloat = 280
+    private static let acetate: UIImage = {
+        let u = unit, size = CGSize(width: u * 1.4, height: u * 1.56)
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            let c = renderer.cgContext
+            let colors = [UIColor(red: 0.15, green: 0.10, blue: 0.07, alpha: 1).cgColor,
+                          UIColor(red: 0.065, green: 0.046, blue: 0.038, alpha: 1).cgColor,
+                          UIColor(red: 0.12, green: 0.078, blue: 0.052, alpha: 1).cgColor]
+            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil)!
+            c.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: 0), options: [])
+            c.setBlendMode(.clear)
+            for i in 0..<8 {
+                for x: CGFloat in [0.095, 1.305] {
+                    let y = (CGFloat(i) + 0.5) * size.height / 8
+                    let r = CGRect(x: u * (x - 0.047), y: y - u * 0.036, width: u * 0.094, height: u * 0.072)
+                    UIBezierPath(roundedRect: r, cornerRadius: u * 0.013).fill()
+                }
+            }
+        }
+    }()
+
+    var activate: (() -> Void)?
+    private let sdr = UIImageView()
+    private let lit = UIView()
+    private let hdr = UIImageView()
+    private let cover = UIImageView()
+    private var exposure: CGFloat = 0
+    // Complete the tone transition before exchanging the decoded full image
+    // for a thumbnail. A tonal change and a resolution change never coincide.
+    private var coverOpacity: CGFloat { min(1, (1 - exposure) / 0.8) }
+    private var revealOnLoad = false
+    private let windowMask = CALayer()
+    private let badge = UILabel()
+    let glow = UIImageView(image: FilmLight.texture)
+    private var source: URL?
+    private var thumbnail: UIImage?
+    private var full: UIImage?
+    private var thumbTask: Task<Void, Never>?
+    private var hdrTask: Task<Void, Never>?
+
+    init(number: Int) {
+        let u = Self.unit
+        super.init(frame: CGRect(origin: .zero, size: Self.acetate.size))
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityIdentifier = "film-\(number)"
+        accessibilityLabel = "第 \(number) 帧"
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        glow.alpha = 0
+        // A continuous film base also fills crop margins. Never cut a second,
+        // independently antialiased hole around the image.
+        let base = UIImageView(image: Self.acetate)
+        base.frame = bounds.insetBy(dx: 0, dy: -0.5)
+        addSubview(base)
+        let aperture = UIView(frame: bounds.insetBy(dx: u * 0.2, dy: u * 0.03))
+        aperture.clipsToBounds = true
+        addSubview(aperture)
+        sdr.frame = aperture.bounds
+        sdr.contentMode = .scaleAspectFit
+        sdr.preferredImageDynamicRange = .standard
+        aperture.addSubview(sdr)
+        lit.frame = aperture.bounds
+        aperture.addSubview(lit)
+        for view in [hdr, cover] {
+            view.frame = lit.bounds
+            view.contentMode = .scaleAspectFit
+            lit.addSubview(view)
+        }
+        hdr.preferredImageDynamicRange = .high
+        cover.preferredImageDynamicRange = .standard
+        windowMask.contents = FilmLight.texture.cgImage
+        lit.isHidden = true
+        for (text, x, y) in [(String(format: "%02dA", number), 0.10, 0.195), ("400", 1.30, 1.365)] {
+            let label = UILabel()
+            label.text = text
+            label.font = .monospacedSystemFont(ofSize: 14, weight: .bold)
+            label.textColor = UIColor(red: 1, green: 0.7, blue: 0.29, alpha: 0.90)
+            label.sizeToFit()
+            label.center = CGPoint(x: u * x, y: u * y)
+            addSubview(label)
+        }
+        badge.font = .systemFont(ofSize: 14, weight: .bold)
+        badge.textColor = .white
+        badge.backgroundColor = .black.withAlphaComponent(0.65)
+        addSubview(badge)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { thumbTask?.cancel(); hdrTask?.cancel() }
+    @objc private func tapped() { activate?() }
+    override func accessibilityActivate() -> Bool { activate?(); return true }
+
+    func endDetail() {
+        guard hdrTask != nil else { return }
+        hdrTask?.cancel()
+        hdrTask = nil
+        lit.isHidden = true
+        lit.layer.mask = nil
+        cover.layer.removeAllAnimations()
+        full = nil
+        apply(thumbnail)
+    }
+
+    func show(_ shot: Shot, selected: Bool, dim: Bool, detail: Bool, exposure: CGFloat, light: CGRect, opening: Bool) {
+        self.exposure = exposure
+        let url = shot.displayURL
+        if source != url {
+            thumbTask?.cancel()
+            endDetail()
+            source = url
+            thumbnail = HDRLoader.cachedThumbnail(url)?.sensorOrientedVertical()
+            full = nil
+            apply(thumbnail)
+            badge.isHidden = shot.versions.count < 2
+            badge.text = " \(shot.versions.count)版 "
+            badge.sizeToFit()
+            badge.frame.origin = CGPoint(x: Self.unit * 1.17 - badge.bounds.width, y: Self.unit * 1.44)
+            thumbTask = load(url, high: false)
+        }
+        if detail && hdrTask == nil {
+            revealOnLoad = opening
+            lit.isHidden = false
+            cover.image = thumbnail
+            hdrTask = load(url, high: true)
+        } else if !detail {
+            endDetail()
+        }
+        if accessibilityTraits.contains(.selected) != selected {
+            accessibilityTraits = selected ? [.button, .selected] : .button
+            glow.alpha = selected ? 1 : 0
+        }
+        sdr.alpha = dim ? 0.23 : 1 - 0.84 * exposure
+        guard detail else { return }
+        // Keep HDR opaque. Fade the same decoded image in SDR over it, so
+        // reducing alpha never forces the HDR layer through a blended group.
+        lit.alpha = min(1, exposure / 0.2)
+        if full != nil {
+            if exposure < 1 && !opening, cover.layer.animation(forKey: "intro") != nil {
+                let opacity = cover.layer.presentation()?.opacity ?? 1
+                cover.layer.removeAnimation(forKey: "intro")
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = opacity
+                fade.duration = 0.14
+                cover.layer.add(fade, forKey: "settle")
+            }
+            cover.alpha = coverOpacity
+        } else { cover.alpha = 1 }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Convert the exact same diffuser rect from the scroll view to the
+        // aperture. Its physical dimensions never inherit the cell zoom.
+        if let scroll = superview {
+            let local = lit.convert(light, from: scroll)
+            windowMask.frame = local
+            // A centered frame needs no offscreen mask pass. Only apply it
+            // where the film actually crosses the diffuser boundary.
+            let inside = local.insetBy(dx: local.width * 0.08, dy: local.height * 0.08).contains(lit.bounds)
+            if inside { lit.layer.mask = nil }
+            else if lit.layer.mask == nil { lit.layer.mask = windowMask }
+        }
+        CATransaction.commit()
+    }
+
+    private func apply(_ image: UIImage?) {
+        sdr.image = thumbnail ?? image
+        cover.image = hdrTask == nil ? nil : image
+        guard hdr.image !== full else { return }
+        hdr.image = full
+        guard full != nil else { return }
+        cover.alpha = coverOpacity
+        if revealOnLoad {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.duration = 0.42
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            cover.layer.add(fade, forKey: "intro")
+        }
+    }
+
+    private func load(_ url: URL, high: Bool) -> Task<Void, Never> {
+        Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let image = await Task.detached(priority: .userInitiated) {
+                high ? HDRLoader.loadHDR(from: url, maxSide: 1600)?.sensorOrientedVertical()
+                     : HDRLoader.loadThumbnailSDR(from: url, size: 480, vertical: true)
+            }.value
+            guard !Task.isCancelled, let self, self.source == url, let image else { return }
+            if high { self.full = image } else { self.thumbnail = image }
+            self.apply(self.full ?? self.thumbnail)
+        }
+    }
+}
+
+// MARK: - Fast Cached RAW Preview Renderer (caches decoded linear DNG at preview resolution)
+
 private actor Renderer {
     static let shared = Renderer()
+
+    private struct CacheKey: Equatable {
+        let stem: String
+        let lumaNR: Float
+        let colorNR: Float
+        let adaptive: Bool
+        let lensCorrection: Bool
+        let defringe: Bool
+        let portraitFill: Bool
+    }
+
+    private var cachedKey: CacheKey?
+    private var cachedLinear: CIImage?
+    private var cachedExposure: Double = 0
+    private var cachedMeta: [String: Any] = [:]
+    private var cachedLens: Lens = .back1x
+    private var cachedISO: Float = 0
+
+    /// Fast interactive preview render (~15–25ms on GPU for exposure/contrast/saturation/look/highlights changes).
     func render(_ shot: Shot, _ d: DevelopSettings) throws -> UIImage? {
         try Task.checkCancellation()
-        let job = try shot.job(d)
-        var notes = [String]()
-        guard let (img, _) = Developer.developRAW(job, notes: &notes) else { return nil }
-        let scale = min(1, 1600 / max(img.extent.width, img.extent.height))
-        let small = img.transformed(by: .init(scaleX: scale, y: scale))
+        let key = CacheKey(
+            stem: shot.baseStemName,
+            lumaNR: d.luminanceNR,
+            colorNR: d.colorNR,
+            adaptive: d.adaptive,
+            lensCorrection: d.lensCorrection,
+            defringe: d.defringe ?? false,
+            portraitFill: d.portraitFill ?? false
+        )
+
+        let baseLinear: CIImage
+        let exp0: Double
+        let meta: [String: Any]
+        let lens: Lens
+
+        if cachedKey == key, let hit = cachedLinear {
+            baseLinear = hit
+            exp0 = cachedExposure
+            meta = cachedMeta
+            lens = cachedLens
+        } else {
+            // Decode RAW once with neutral exposure/contrast so all subsequent tone edits run in ~20ms on GPU.
+            var neutral = d
+            neutral.exposure = 0
+            neutral.contrast = 0
+            let job = try shot.job(neutral)
+            guard let refData = job.rawData,
+                  let f = CIRAWFilter(imageData: refData, identifierHint: UTType.dng.identifier) else { return nil }
+            Developer.configure(f, job)
+            let frames = job.rawFrames.map { RAWFrame(data: $0.data, exposure: $0.exposure) }
+            if let merge = Stacker.makeMerge(frames: frames, configure: { Developer.configure($0, job) }) {
+                merge.protection = min(1, max(0, d.highlights ?? 0.75))
+                f.linearSpaceFilter = merge
+            }
+            f.extendedDynamicRangeAmount = d.hdrPeak == nil ? min(2, max(0.3, d.hdrAmount)) : 1.6
+            guard var lin = f.outputImage else { return nil }
+            lin = Developer.cropTo(lin, zoom: job.lens.cropZoom, aspect: job.crop)
+            if job.mirrored { lin = Developer.mirror(lin) }
+            // Downscale once to 1280px preview resolution before caching
+            let scale = min(1.0, 1280.0 / max(lin.extent.width, lin.extent.height))
+            if scale < 1.0 {
+                lin = lin.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            }
+            if d.defringe == true { lin = Developer.removeFringes(lin) }
+            lin = Developer.cleanShadows(lin, iso: job.iso, settings: d)
+            if job.lens.isFront, d.portraitFill == true { lin = Developer.fillBacklitPortrait(lin) }
+
+            // Materialize into an in-memory half-float texture so subsequent slider drags are instant
+            guard let materialized = Developer.ctx.createCGImage(
+                lin, from: lin.extent, format: .RGBAh,
+                colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+            ) else { return nil }
+            baseLinear = CIImage(cgImage: materialized)
+            exp0 = frames.first?.exposure ?? 0
+            meta = job.metadata
+            lens = job.lens
+
+            cachedKey = key
+            cachedLinear = baseLinear
+            cachedExposure = exp0
+            cachedMeta = meta
+            cachedLens = lens
+            cachedISO = job.iso
+        }
+
         try Task.checkCancellation()
-        guard let cg = Developer.ctx.createCGImage(small, from: small.extent, format: .RGBA8, colorSpace: Developer.p3) else { return nil }
+        var working = baseLinear
+        if abs(d.exposure) > 0.001 {
+            working = working.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: d.exposure])
+        }
+        if abs(d.contrast) > 0.001 {
+            working = working.applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1 + d.contrast * 0.35])
+        }
+        working = Developer.finish(working, d)
+
+        let sdrBase: CIImage
+        let hdrOut: CIImage
+        if let peak = d.hdrPeak, let pair = Developer.naturalTone(working, exposure: exp0, peak: peak, highlights: d.highlights ?? 0) {
+            sdrBase = pair.sdr
+            hdrOut = pair.hdr
+        } else {
+            hdrOut = Developer.ctx.calculateHDRStats(for: working) ?? working
+            sdrBase = Developer.toneMap(hdrOut)
+        }
+        var sdr = LookOps.apply(d.look, to: sdrBase, grain: d.grain)
+        var hdr = (d.look == .natural && d.grain == 0) ? hdrOut : Developer.carryHeadroom(look: sdr, sdr: sdrBase, hdr: hdrOut, peak: d.hdrPeak)
+        if d.watermarkEnabled {
+            sdr = Developer.applyWatermark(to: sdr, meta: meta, lens: lens, settings: d)
+            if d.hdr { hdr = Developer.applyWatermark(to: hdr, meta: meta, lens: lens, settings: d) }
+        }
+
+        try Task.checkCancellation()
+        if d.hdr, let heifData = Developer.encode(sdr: sdr, hdr: hdr, meta: [:], quality: .compact),
+           let hdrImg = HDRLoader.loadHDR(from: heifData) {
+            return hdrImg
+        }
+        guard let cg = Developer.ctx.createCGImage(sdr, from: sdr.extent, format: .RGBA8, colorSpace: Developer.p3) else { return nil }
         return UIImage(cgImage: cg)
     }
 }
+
+// MARK: - Review & Fast RAW Editor with Multi-Version Switcher + True HDR Preview
 
 private enum EditTab: String, CaseIterable, Identifiable {
     case tone = "影调"
@@ -206,6 +1561,11 @@ private enum EditTab: String, CaseIterable, Identifiable {
 
 private struct Review: View {
     let shot: Shot
+    var startEditing: Bool = false
+    var onVersionsChanged: () -> Void = {}
+
+    @State private var versions: [ShotVersion] = []
+    @State private var activeVersionURL: URL?
     @State private var d = DevelopSettings()
     @State private var tab: EditTab = .tone
     @State private var original: UIImage?
@@ -220,17 +1580,52 @@ private struct Review: View {
     @GestureState private var drag = CGSize.zero
     @GestureState private var pinch: CGFloat = 1
 
+    private var activeVersion: ShotVersion? {
+        versions.first(where: { $0.url == activeVersionURL }) ?? versions.last
+    }
+
+    private var currentURL: URL {
+        activeVersion?.url ?? shot.displayURL
+    }
+
     private var isFront: Bool {
-        shot.recipe?.front ?? shot.id.lastPathComponent.contains("_front")
+        shot.recipe?.front ?? shot.baseStemName.contains("_front")
     }
 
     var body: some View {
         VStack(spacing: 10) {
+            // Multi-version switcher bar (when a DNG has >1 saved versions)
+            if versions.count > 1 && !edit {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(versions) { v in
+                            let sel = v.url == currentURL
+                            Button {
+                                PLHaptics.selection()
+                                activeVersionURL = v.url
+                                d = v.recipe?.settings ?? shot.recipe?.settings ?? DevelopSettings()
+                            } label: {
+                                Text(v.label)
+                                    .font(.system(size: 12, weight: sel ? .bold : .medium, design: .rounded))
+                                    .foregroundStyle(sel ? .black : .white.opacity(0.85))
+                                    .padding(.horizontal, 12).padding(.vertical, 5)
+                                    .background(sel ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+            }
+
             if let image = (edit && !before ? rendered : nil) ?? original {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .scaleEffect(max(1, min(6, zoom * pinch)))
-                    .offset(x: offset.width + drag.width, y: offset.height + drag.height)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).clipped().contentShape(Rectangle())
+                Color.clear
+                    .overlay {
+                        HDRImageView(image: image, contentMode: .scaleAspectFit)
+                            .scaleEffect(max(1, min(6, zoom * pinch)))
+                            .offset(x: offset.width + drag.width, y: offset.height + drag.height)
+                    }
+                    .clipped()
+                    .contentShape(Rectangle())
                     .gesture(MagnifyGesture().updating($pinch) { v, state, _ in state = v.magnification }
                         .onEnded { v in zoom = max(1, min(6, zoom * v.magnification)); if zoom == 1 { offset = .zero } })
                     .simultaneousGesture(DragGesture().updating($drag) { v, state, _ in if zoom > 1 { state = v.translation } }
@@ -238,34 +1633,41 @@ private struct Review: View {
                     .onTapGesture(count: 2) { zoom = zoom == 1 ? 2 : 1; offset = .zero }
                     .overlay { if loading { ProgressView().tint(.yellow) } }
             } else { Spacer() }
+
             if !message.isEmpty {
                 Text(message)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.yellow)
                     .padding(.horizontal, 12).padding(.vertical, 5)
-                    .background(.white.opacity(0.08), in: Capsule())
+                    .glassEffect(.regular, in: .capsule)
             }
+
             if edit {
                 VStack(spacing: 10) {
                     HStack(spacing: 10) {
-                        Button(before ? "查看调整" : "查看原片") { before.toggle() }
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(before ? .black : .white)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(before ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
+                        Button(before ? "查看调整" : "查看原片") {
+                            PLHaptics.impact(.light)
+                            before.toggle()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .buttonStyle(.glass)
+                        .tint(before ? .yellow : .white)
 
-                        Button("重置") { d = shot.recipe?.settings ?? DevelopSettings(); before = false }
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.75))
+                        Button("重置") {
+                            PLHaptics.impact(.light)
+                            d = activeVersion?.recipe?.settings ?? shot.recipe?.settings ?? DevelopSettings()
+                            before = false
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .buttonStyle(.glass)
 
                         Spacer()
 
-                        Button("保存副本") { save() }
+                        Button("保存新版本") { save() }
                             .font(.subheadline.weight(.semibold))
+                            .buttonStyle(.glassProminent)
+                            .tint(.yellow)
                             .foregroundStyle(.black)
-                            .padding(.horizontal, 14).padding(.vertical, 6)
-                            .background(Color.yellow, in: Capsule())
-                            .opacity(loading || rendered == nil ? 0.45 : 1)
                             .disabled(loading || rendered == nil)
                             .accessibilityIdentifier("saveCopy")
                     }
@@ -287,7 +1689,7 @@ private struct Review: View {
                                 HStack {
                                     Text("影像风格").font(.subheadline)
                                     Spacer()
-                                    Picker("风格", selection: $d.look) {
+                                    Picker("影像风格", selection: $d.look) {
                                         ForEach(Look.choices) { Text($0.label).tag($0) }
                                     }
                                     .labelsHidden()
@@ -313,23 +1715,66 @@ private struct Review: View {
                                     .labelsHidden()
                                     .accessibilityIdentifier("heifQuality")
                                 }
-                                Toggle("输出 HDR · 预览为 SDR", isOn: $d.hdr).font(.subheadline)
+                                Toggle("输出 HDR（实时 EDR 预览）", isOn: $d.hdr).font(.subheadline)
                                 if d.hdr { HDRControl(settings: $d) }
+                                Divider().opacity(0.25)
+                                Toggle("添加照片水印", isOn: Binding(get: { d.watermarkEnabled }, set: { d.watermark = $0 })).font(.subheadline)
+                                if d.watermarkEnabled {
+                                    HStack {
+                                        Text("水印风格").font(.subheadline)
+                                        Spacer()
+                                        Picker("水印风格", selection: Binding(get: { d.watermarkStyle ?? .overlay }, set: { d.watermarkStyle = $0 })) {
+                                            ForEach(WatermarkStyle.allCases) { Text($0.title).tag($0) }
+                                        }
+                                        .labelsHidden()
+                                    }
+                                    HStack {
+                                        Text("水印位置").font(.subheadline)
+                                        Spacer()
+                                        Picker("水印位置", selection: Binding(get: { d.watermarkPosition ?? .split }, set: { d.watermarkPosition = $0 })) {
+                                            ForEach(WatermarkPosition.allCases) { Text($0.title).tag($0) }
+                                        }
+                                        .labelsHidden()
+                                    }
+                                    HStack {
+                                        Text("水印字体").font(.subheadline)
+                                        Spacer()
+                                        Picker("水印字体", selection: Binding(get: { d.watermarkFont ?? .sans }, set: { d.watermarkFont = $0 })) {
+                                            ForEach(WatermarkFont.allCases) { Text($0.title).tag($0) }
+                                        }
+                                        .labelsHidden()
+                                    }
+                                    PLSliderRow(
+                                        title: "字号大小",
+                                        value: Binding(get: { d.watermarkScale ?? 1.0 }, set: { d.watermarkScale = $0 }),
+                                        range: 0.7...1.5,
+                                        step: 0.05,
+                                        format: { "\(Int(($0 * 100).rounded()))%" }
+                                    )
+                                    Toggle("显示机型", isOn: Binding(get: { d.watermarkShowDevice ?? true }, set: { d.watermarkShowDevice = $0 })).font(.subheadline)
+                                    Toggle("显示 EXIF 参数", isOn: Binding(get: { d.watermarkShowExif ?? true }, set: { d.watermarkShowExif = $0 })).font(.subheadline)
+                                    Toggle("显示拍摄时间", isOn: Binding(get: { d.watermarkShowDate ?? false }, set: { d.watermarkShowDate = $0 })).font(.subheadline)
+                                }
+                                Divider().opacity(0.25)
                                 Toggle("同时存入相册", isOn: $d.saveToPhotos).font(.subheadline)
                             }
                         }
                         .padding(14)
                     }
-                    .frame(height: 220)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+                    .frame(height: 230)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                .zIndex(2)
             } else if shot.hasRaw {
-                Button("再次冲洗 RAW") { d = shot.recipe?.settings ?? DevelopSettings(); edit = true }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 22).padding(.vertical, 10)
-                    .background(Color.yellow, in: Capsule())
-                    .accessibilityIdentifier("editRaw")
+                Button("再次冲洗 RAW") {
+                    d = activeVersion?.recipe?.settings ?? shot.recipe?.settings ?? DevelopSettings()
+                    edit = true
+                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.glassProminent)
+                .tint(.yellow)
+                .foregroundStyle(.black)
+                .accessibilityIdentifier("editRaw")
             } else {
                 Text("没有配套 DNG，仅可查看成片").font(.caption).foregroundStyle(.secondary)
             }
@@ -340,10 +1785,23 @@ private struct Review: View {
         .tint(.yellow)
         .disabled(saving)
         .navigationBarBackButtonHidden(saving)
-        .navigationTitle(edit ? "RAW 冲洗" : "成片").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ShareLink(item: shot.id) { Label("分享原片", systemImage: "square.and.arrow.up") } }
-        .task {
-            original = await Task.detached { [shot] in shot.image(2400) }.value
+        .navigationTitle(edit ? "RAW 冲洗" : (activeVersion?.label ?? "成片")).navigationBarTitleDisplayMode(.inline)
+        .toolbar { ShareLink(item: currentURL) { Label("分享原片", systemImage: "square.and.arrow.up") } }
+        .onAppear {
+            if versions.isEmpty {
+                versions = shot.versions.isEmpty ? [ShotVersion(url: shot.id, label: "原片", order: 1)] : shot.versions
+                activeVersionURL = versions.last?.url ?? shot.id
+            }
+            if startEditing && !edit && shot.hasRaw {
+                d = activeVersion?.recipe?.settings ?? shot.recipe?.settings ?? DevelopSettings()
+                edit = true
+            }
+        }
+        .task(id: currentURL) {
+            let url = currentURL
+            original = await Task.detached(priority: .userInitiated) {
+                HDRLoader.loadHDR(from: url, maxSide: 2400)
+            }.value
             if original == nil { message = "无法读取成片" }
         }
         .task(id: edit ? d : nil) {
@@ -351,7 +1809,7 @@ private struct Review: View {
             loading = true
             message = ""
             let settings = d
-            try? await Task.sleep(for: .milliseconds(260))
+            try? await Task.sleep(for: .milliseconds(45))
             guard !Task.isCancelled else { return }
             let image = try? await Renderer.shared.render(shot, settings)
             guard !Task.isCancelled else { return }
@@ -360,22 +1818,32 @@ private struct Review: View {
             loading = false
         }
     }
+
     func save() {
         saving = true
-        message = "正在导出全分辨率副本…"
+        message = "正在导出全分辨率新版本…"
         var settings = d
         #if DEBUG
         if ProcessInfo.processInfo.environment["PL_TEST_LOCAL"] == "1" { settings.saveToPhotos = false }
         #endif
         settings.saveDNG = false
         settings.keepApplePhoto = false
+        let base = shot.baseStemName
         Task {
-            let result = await Task.detached(priority: .userInitiated) { [shot, settings] in
-                guard let job = try? shot.job(settings) else { return "读取 DNG 失败" }
-                return await Developer.process(job).message
+            let (newURL, res) = await Task.detached(priority: .userInitiated) { [shot, settings] in
+                guard let job = try? shot.job(settings) else {
+                    return (nil as URL?, Developer.Result(thumb: nil, message: "读取 DNG 失败"))
+                }
+                return await Developer.processVersion(job, baseStem: base)
             }.value
-            message = result
+            message = res.message
             saving = false
+            if let newURL {
+                let nextOrder = (versions.map(\.order).max() ?? 1) + 1
+                versions.append(ShotVersion(url: newURL, label: "v\(nextOrder)", order: nextOrder))
+                activeVersionURL = newURL
+                onVersionsChanged()
+            }
         }
     }
 }
@@ -410,7 +1878,8 @@ struct HEIFControl: View {
             ForEach(HEIFQuality.allCases, id: \.self) { quality in
                 Text(quality.label).tag(quality)
             }
-        }.accessibilityIdentifier("heifQuality")
+        }
+        .accessibilityIdentifier("heifQuality")
         if settings.hdr {
             Text(settings.outputQuality == .fine ? "HDR 增益图与主图同尺寸" : "HDR 增益图宽高各减半，主图保留原尺寸")
                 .font(.caption).foregroundStyle(.secondary)
@@ -439,6 +1908,7 @@ struct HDRControl: View {
             } else {
                 Button("旧版配方 · 使用自然 HDR 映射") { settings.hdrPeak = DevelopSettings.defaultPeak }
                     .font(.subheadline)
+                    .buttonStyle(.borderless)
             }
         }
     }

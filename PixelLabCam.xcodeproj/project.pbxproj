@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		09C9B7B10DBFD4310CD6E19D /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 598488D6D4C592965CA00B42 /* OnboardingView.swift */; };
 		0A35962C4C7E4E089430F160 /* gr_negative-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = E972E53091C993D358DEFE04 /* gr_negative-film.lut */; };
 		10F66662A2EFD8C976F3CA2A /* gr_negative-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = E972E53091C993D358DEFE04 /* gr_negative-film.lut */; };
 		14502CEBD18C001909D3032B /* DialTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECDBD2B68A0DADAF66FAE079 /* DialTests.swift */; };
@@ -67,6 +68,7 @@
 		F0D7A99E15B744940F194094 /* Dial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E47163B6F60951272305628 /* Dial.swift */; };
 		F16EBD818D05AFCF3A310C63 /* Developer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D472F14BB193955C1DFF447C /* Developer.swift */; };
 		F73B459D5BABFF29D7C90405 /* gr_hard-monotone.lut in Resources */ = {isa = PBXBuildFile; fileRef = A6DD8E95CED4F155233B2241 /* gr_hard-monotone.lut */; };
+		F7BD841CD0B7672849B737E5 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 598488D6D4C592965CA00B42 /* OnboardingView.swift */; };
 		FFD167178334076926A412C3 /* OpenPixelLabIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */; };
 /* End PBXBuildFile section */
 
@@ -138,6 +140,7 @@
 		41CDD2DAC823193E4807672B /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		541839E049EFD7A76EADC1AC /* ImagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImagingTests.swift; sourceTree = "<group>"; };
 		586E95A7CCA3A2ED93C5E4C6 /* gr_hdr-tone.lut */ = {isa = PBXFileReference; path = "gr_hdr-tone.lut"; sourceTree = "<group>"; };
+		598488D6D4C592965CA00B42 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		6483DFE5451F898179F4D25D /* gr_standard.lut */ = {isa = PBXFileReference; path = gr_standard.lut; sourceTree = "<group>"; };
 		6C0489CC4269A5E13823B454 /* gr_positive-film.lut */ = {isa = PBXFileReference; path = "gr_positive-film.lut"; sourceTree = "<group>"; };
 		6C0640BE2C74D800EB66B32E /* PixelLabTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PixelLabTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -184,6 +187,7 @@
 				2DD238DF28C74B124FFEF7A6 /* LivePreview.swift */,
 				F69B94233AA3E610ABD273E8 /* Looks.swift */,
 				B7ACF2A4E85AAC9164F86F0E /* Model.swift */,
+				598488D6D4C592965CA00B42 /* OnboardingView.swift */,
 				A91197438AF7A23DEA2FF3DD /* Stacker.swift */,
 				3D64B840C0894F67BACA2F3C /* GR */,
 			);
@@ -503,6 +507,7 @@
 				EDFDC46BFC4424F3C613675D /* LivePreview.swift in Sources */,
 				2C108FF650A8EDEB824BFAB1 /* Looks.swift in Sources */,
 				B47A305A79459EFE0F64AC6A /* Model.swift in Sources */,
+				F7BD841CD0B7672849B737E5 /* OnboardingView.swift in Sources */,
 				24BD2D37E2ECB787BC7CFB92 /* OpenPixelLabIntent.swift in Sources */,
 				2F970DF50A8AB15B89458FEE /* Stacker.swift in Sources */,
 			);
@@ -522,6 +527,7 @@
 				70602B2025F079578694F8FF /* LivePreview.swift in Sources */,
 				E66DC7F969E7754EA79D3A7B /* Looks.swift in Sources */,
 				A795FF43A539C8407C08E9D2 /* Model.swift in Sources */,
+				09C9B7B10DBFD4310CD6E19D /* OnboardingView.swift in Sources */,
 				EBB6A030CD3AB03353C6332C /* OpenPixelLabIntent.swift in Sources */,
 				B2FFB7CF7FB38EA15710E9CC /* PixelLabCaptureExtension.swift in Sources */,
 				E03B473C7C192F17B8F7E2AF /* Stacker.swift in Sources */,

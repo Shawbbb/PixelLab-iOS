@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import ImageIO
@@ -26,6 +27,13 @@ final class CaptureJob: @unchecked Sendable {
     var rawFrames: [(data: Data, exposure: Double)] = []
     var processedData: Data?
     var needsAppleRef = false
+    var flashMode: AVCaptureDevice.FlashMode = .off
+    var expectedFrames: Int = 1
+    var capturedFrames: Int = 0
+    var shutterReleased = false
+    var tStart: CFAbsoluteTime = 0
+    var tShutterReady: CFAbsoluteTime = 0
+    var tDelivered: CFAbsoluteTime = 0
     var metadata: [String: Any] = [:]
     var iso: Float {
         let exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
@@ -44,12 +52,41 @@ enum Developer {
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!,
         .workingFormat: CIFormat.RGBAh,
         .cacheIntermediates: false,
+        .priorityRequestLow: true,
     ])
     static let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
     /// Output folder: defaults to the app's Documents, overridden to `sessionContentURL` in LockedCameraCapture.
     static var outputDirectory: URL?
     static var docs: URL {
         outputDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    /// Re-develops an existing DNG into a new versioned output (`<baseStem>_v2.heic` + `_v2.json`)
+    /// so all versions stay grouped together under the original capture timestamp.
+    static func processVersion(_ job: CaptureJob, baseStem: String) async -> (url: URL?, result: Result) {
+        let fm = FileManager.default
+        var ver = 2
+        while fm.fileExists(atPath: docs.appendingPathComponent("\(baseStem)_v\(ver).heic").path) {
+            ver += 1
+        }
+        let name = "\(baseStem)_v\(ver)"
+        var notes: [String] = []
+        let meta = cleanMetadata(job.metadata)
+        guard !job.rawFrames.isEmpty, var (sdr, hdr) = developRAW(job, notes: &notes) else {
+            return (nil, Result(thumb: nil, message: "RAW 冲洗失败"))
+        }
+        if job.develop.watermarkEnabled {
+            sdr = applyWatermark(to: sdr, meta: meta, lens: job.lens, settings: job.develop)
+            if job.develop.hdr { hdr = applyWatermark(to: hdr, meta: meta, lens: job.lens, settings: job.develop) }
+        }
+        guard let out = write(sdr: sdr, hdr: job.develop.hdr ? hdr : nil, meta: meta, name: name, quality: job.develop.outputQuality) else {
+            return (nil, Result(thumb: nil, message: "保存副本失败"))
+        }
+        try? Recipe(job).store(nextTo: out)
+        if job.develop.saveToPhotos {
+            _ = await saveToPhotos(primary: out, dng: nil, apple: nil)
+        }
+        return (out, Result(thumb: thumbnail(sdr), message: "已保存 v\(ver)"))
     }
 
     static func process(_ job: CaptureJob) async -> Result {
@@ -76,11 +113,15 @@ enum Developer {
 
         if job.pipeline.isRAW {
             guard !job.rawFrames.isEmpty else { return Result(thumb: nil, message: "没有收到 RAW，未生成冲洗成片") }
-            guard let (sdr, hdr) = developRAW(job, notes: &notes) else { return Result(thumb: nil, message: "RAW 冲洗失败") }
+            guard var (sdr, hdr) = developRAW(job, notes: &notes) else { return Result(thumb: nil, message: "RAW 冲洗失败") }
+            if job.develop.watermarkEnabled {
+                sdr = applyWatermark(to: sdr, meta: meta, lens: job.lens, settings: job.develop)
+                if job.develop.hdr { hdr = applyWatermark(to: hdr, meta: meta, lens: job.lens, settings: job.develop) }
+            }
             thumb = sdr
             out = write(sdr: sdr, hdr: job.develop.hdr ? hdr : nil, meta: meta, name: base, quality: job.develop.outputQuality)
         } else if let data = job.processedData {
-            let untouched = job.develop.look == .natural && job.develop.grain == 0
+            let untouched = job.develop.look == .natural && job.develop.grain == 0 && !job.develop.watermarkEnabled
             if untouched && (job.develop.hdr || !hasGainMap(data)) && aspectMatches(data, job.crop) {
                 // Apple's file exactly as delivered (keeps its own gain map and EXIF).
                 let u = docs.appendingPathComponent(base + ".heic")
@@ -90,9 +131,14 @@ enum Developer {
                 let hdrC = cropTo(hdrIn, zoom: 1, aspect: job.crop)
                 let hdrS = ctx.calculateHDRStats(for: hdrC) ?? hdrC
                 let sdrIn = toneMap(hdrS)
-                let sdr = LookOps.apply(job.develop.look, to: sdrIn, grain: job.develop.grain)
+                var sdr = LookOps.apply(job.develop.look, to: sdrIn, grain: job.develop.grain)
+                var hdrOut = job.develop.hdr ? carryHeadroom(look: sdr, sdr: sdrIn, hdr: hdrS) : nil
+                if job.develop.watermarkEnabled {
+                    sdr = applyWatermark(to: sdr, meta: meta, lens: job.lens, settings: job.develop)
+                    if let h = hdrOut { hdrOut = applyWatermark(to: h, meta: meta, lens: job.lens, settings: job.develop) }
+                }
                 thumb = sdr
-                out = write(sdr: sdr, hdr: job.develop.hdr ? carryHeadroom(look: sdr, sdr: sdrIn, hdr: hdrS) : nil, meta: meta, name: base, quality: job.develop.outputQuality)
+                out = write(sdr: sdr, hdr: hdrOut, meta: meta, name: base, quality: job.develop.outputQuality)
             }
         }
 
@@ -108,6 +154,161 @@ enum Developer {
             msg += await saveToPhotos(primary: out, dng: dngURL, apple: appleURL) ? " · 已存入相册" : " · 相册写入失败"
         }
         return Result(thumb: thumb.flatMap(thumbnail), message: msg)
+    }
+
+    private static func watermarkUIFont(style: WatermarkFont, size: CGFloat, bold: Bool) -> UIFont {
+        switch style {
+        case .sans:
+            return UIFont.systemFont(ofSize: size, weight: bold ? .bold : .medium)
+        case .mono:
+            return UIFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .medium)
+        case .serif:
+            let base = UIFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
+            if let desc = base.fontDescriptor.withDesign(.serif) {
+                return UIFont(descriptor: desc, size: size)
+            }
+            return UIFont(name: bold ? "Georgia-Bold" : "Georgia", size: size) ?? base
+        }
+    }
+
+    /// Minimal pro-camera EXIF watermark (overlay strip or white frame) preserving HDR/SDR dimension parity.
+    static func applyWatermark(to image: CIImage, meta: [String: Any], lens: Lens, settings: DevelopSettings) -> CIImage {
+        let ext = image.extent
+        let w = Int(ext.width.rounded()), h = Int(ext.height.rounded())
+        guard w > 200, h > 200 else { return image }
+        let style = settings.watermarkStyle ?? .overlay
+        let position = settings.watermarkPosition ?? .split
+        let fontStyle = settings.watermarkFont ?? .sans
+        let scale = CGFloat((settings.watermarkScale ?? 1.0).clamped(to: 0.7...1.5))
+        let showDevice = settings.watermarkShowDevice ?? true
+        let showExif = settings.watermarkShowExif ?? true
+        let showDate = settings.watermarkShowDate ?? false
+        let isFrame = style == .frame
+
+        let shortSide = CGFloat(min(w, h))
+        let barH = max(isFrame ? 110 : 84, (shortSide * (isFrame ? 0.085 : 0.060) * max(0.88, scale)).rounded())
+        let padX = max(28, (shortSide * 0.036).rounded())
+        let fontSize = max(16, (shortSide * (isFrame ? 0.017 : 0.0155) * scale).rounded())
+
+        let exif = meta[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        let tiff = meta[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        let model = (tiff?[kCGImagePropertyTIFFModel as String] as? String) ?? "iPhone"
+
+        var rightParts: [String] = []
+        if showExif {
+            var specs: [String] = []
+            if let fl = exif?[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? Double, fl > 0 {
+                let eff = Int((fl * Double(lens.cropZoom)).rounded())
+                specs.append("\(eff)mm")
+            }
+            if let fnum = exif?[kCGImagePropertyExifFNumber as String] as? Double, fnum > 0 {
+                specs.append(String(format: "f/%.1f", fnum))
+            }
+            if let exp = exif?[kCGImagePropertyExifExposureTime as String] as? Double, exp > 0 {
+                specs.append(exp >= 0.5 ? String(format: "%.1fs", exp) : "1/\(Int((1 / exp).rounded()))s")
+            }
+            if let iso = (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.intValue, iso > 0 {
+                specs.append("ISO \(iso)")
+            }
+            if !specs.isEmpty { rightParts.append(specs.joined(separator: "  ")) }
+        }
+        if showDate {
+            let df = DateFormatter()
+            df.dateFormat = "yy.MM.dd HH:mm"
+            rightParts.append(df.string(from: Date()))
+        }
+        let rightText = rightParts.joined(separator: "  ·  ")
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = isFrame
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: CGFloat(w), height: barH), format: format)
+        let strip = renderer.image { ctx in
+            let cg = ctx.cgContext
+            if isFrame {
+                UIColor.white.setFill()
+                cg.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: barH))
+            } else {
+                let colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.52).cgColor] as CFArray
+                if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                    cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: barH), options: [])
+                }
+            }
+
+            let primaryColor = isFrame ? UIColor(white: 0.1, alpha: 1) : UIColor.white.withAlphaComponent(0.95)
+            let secondaryColor = isFrame ? UIColor(white: 0.42, alpha: 1) : UIColor.white.withAlphaComponent(0.75)
+
+            let brandAttr = NSMutableAttributedString(
+                string: "PixelLab",
+                attributes: [
+                    .font: watermarkUIFont(style: fontStyle, size: fontSize * 1.08, bold: true),
+                    .foregroundColor: primaryColor,
+                ]
+            )
+            if showDevice {
+                brandAttr.append(NSAttributedString(
+                    string: "  ·  \(model)",
+                    attributes: [
+                        .font: watermarkUIFont(style: fontStyle, size: fontSize * 0.92, bold: false),
+                        .foregroundColor: secondaryColor,
+                    ]
+                ))
+            }
+
+            let metaAttr = NSAttributedString(
+                string: rightText,
+                attributes: [
+                    .font: watermarkUIFont(style: fontStyle, size: fontSize * 0.92, bold: false),
+                    .foregroundColor: isFrame ? UIColor(white: 0.25, alpha: 1) : UIColor.white.withAlphaComponent(0.88),
+                ]
+            )
+
+            if position == .split {
+                let leftSize = brandAttr.size()
+                let leftY = isFrame ? (barH - leftSize.height) / 2 : barH - padX * 0.55 - leftSize.height
+                brandAttr.draw(at: CGPoint(x: padX, y: leftY))
+
+                if !rightText.isEmpty {
+                    let rightSize = metaAttr.size()
+                    let rightY = isFrame ? (barH - rightSize.height) / 2 : barH - padX * 0.55 - rightSize.height
+                    metaAttr.draw(at: CGPoint(x: CGFloat(w) - padX - rightSize.width, y: rightY))
+                }
+            } else {
+                let combined = NSMutableAttributedString(attributedString: brandAttr)
+                if !rightText.isEmpty {
+                    combined.append(NSAttributedString(
+                        string: "   |   ",
+                        attributes: [
+                            .font: watermarkUIFont(style: fontStyle, size: fontSize * 0.85, bold: false),
+                            .foregroundColor: secondaryColor.withAlphaComponent(0.55),
+                        ]
+                    ))
+                    combined.append(metaAttr)
+                }
+                let sz = combined.size()
+                let y = isFrame ? (barH - sz.height) / 2 : barH - padX * 0.55 - sz.height
+                let x: CGFloat
+                switch position {
+                case .leading: x = padX
+                case .center: x = (CGFloat(w) - sz.width) / 2
+                case .trailing: x = CGFloat(w) - padX - sz.width
+                case .split: x = padX
+                }
+                combined.draw(at: CGPoint(x: max(padX, x), y: y))
+            }
+        }
+        guard let overlay = CIImage(image: strip) else { return image }
+        if isFrame {
+            let shifted = image
+                .cropped(to: ext)
+                .transformed(by: CGAffineTransform(translationX: 0, y: barH))
+            let bar = overlay.transformed(by: CGAffineTransform(translationX: ext.minX, y: ext.minY))
+            let newExt = CGRect(x: ext.minX, y: ext.minY, width: ext.width, height: ext.height + barH)
+            return bar.composited(over: shifted).cropped(to: newExt)
+        } else {
+            let positioned = overlay.transformed(by: CGAffineTransform(translationX: ext.minX, y: ext.minY))
+            return positioned.composited(over: image).cropped(to: ext)
+        }
     }
 
     // MARK: RAW
@@ -153,12 +354,15 @@ enum Developer {
         if job.mirrored { hdr = mirror(hdr) }
         if job.develop.defringe == true { hdr = removeFringes(hdr) }
         hdr = cleanShadows(hdr, iso: job.iso, settings: job.develop)
-        if job.lens.isFront, job.develop.portraitFill == true {
+        let exifDict = job.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        let flashFired = ((exifDict?[kCGImagePropertyExifFlash as String] as? Int) ?? 0) & 1 != 0
+        if job.lens.isFront, job.develop.portraitFill == true, !flashFired {
             hdr = fillBacklitPortrait(hdr)
         }
         hdr = finish(hdr, job.develop)
         let sdrBase: CIImage
-        if let peak = job.develop.hdrPeak, let pair = naturalTone(hdr, exposure: frames.first?.exposure ?? 0, peak: peak, highlights: job.develop.highlights ?? 0) {
+        let effectiveHighlights = flashFired ? max(job.develop.highlights ?? 0.75, 0.85) : (job.develop.highlights ?? 0)
+        if let peak = job.develop.hdrPeak, let pair = naturalTone(hdr, exposure: frames.first?.exposure ?? 0, peak: peak, highlights: effectiveHighlights) {
             sdrBase = pair.sdr
             hdr = pair.hdr
         } else {
@@ -229,15 +433,42 @@ enum Developer {
     }
 
     static func naturalTone(_ source: CIImage, exposure: Double, peak: Float, highlights: Float = 0.75) -> (sdr: CIImage, hdr: CIImage)? {
-        guard let kernel = PLKernels.tone else { return nil }
+        guard let kernel = PLKernels.tone, let logKernel = PLKernels.logLuma else { return nil }
         // ISO * seconds approximates inverse scene illuminance on the fixed-aperture Air.
         // Blend continuously between the two measured scenes; unknown EXIF stays conservative.
         let t = exposure > 0 && exposure.isFinite ? min(1, max(0, log2(2.4 / exposure) / 3.5)) : 0
         let daylight = Float(t * t * (3 - 2 * t))
         let cap = min(6, max(1.5, peak))
+        let ext = source.extent
+
+        // Build multi-scale log2-luminance envelopes on a fast downsampled pyramid (~1-2ms GPU).
+        let envMid: CIImage
+        let envBroad: CIImage
+        let maxDim = max(ext.width, ext.height)
+        if maxDim > 16 {
+            let scale = min(1.0, 256.0 / maxDim)
+            let toOrigin = CGAffineTransform(translationX: -ext.minX, y: -ext.minY)
+            let down = source.transformed(by: toOrigin).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let downExt = down.extent
+            let logSmall = logKernel.apply(extent: downExt, roiCallback: { _, r in r }, arguments: [down]) ?? down
+            let midSmall = logSmall.clampedToExtent().applyingGaussianBlur(sigma: 3.0).cropped(to: downExt)
+            let broadSmall = logSmall.clampedToExtent().applyingGaussianBlur(sigma: 14.0).cropped(to: downExt)
+            let sx = ext.width / max(downExt.width, 1)
+            let sy = ext.height / max(downExt.height, 1)
+            let upTransform = CGAffineTransform(translationX: -downExt.minX, y: -downExt.minY)
+                .concatenating(CGAffineTransform(scaleX: sx, y: sy))
+                .concatenating(CGAffineTransform(translationX: ext.minX, y: ext.minY))
+            envMid = midSmall.clampedToExtent().transformed(by: upTransform).cropped(to: ext)
+            envBroad = broadSmall.clampedToExtent().transformed(by: upTransform).cropped(to: ext)
+        } else {
+            let logImg = logKernel.apply(extent: ext, roiCallback: { _, r in r }, arguments: [source]) ?? source
+            envMid = logImg
+            envBroad = logImg
+        }
+
         func map(_ mode: Float) -> CIImage? {
-            kernel.apply(extent: source.extent, roiCallback: { _, r in r },
-                         arguments: [source, daylight, cap, mode, min(1, max(0, highlights))])
+            kernel.apply(extent: ext, roiCallback: { _, r in r },
+                         arguments: [source, envMid, envBroad, daylight, cap, mode, min(1, max(0, highlights))])
         }
         guard let base = map(0), let hdr = map(1) else { return nil }
         return (base.settingContentHeadroom(1), hdr.settingContentHeadroom(0))

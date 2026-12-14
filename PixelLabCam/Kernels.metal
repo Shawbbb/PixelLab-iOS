@@ -131,30 +131,72 @@ float4 plPortraitFill(sample_t src, float4 ellipse, float ev, destination dest) 
     return float4(rgb * (lifted / max(y, 1e-7)), src.a);
 }
 
-// SDR and HDR share the same scene-linear development. No per-channel S curves.
-// daylight describes the exposure of the scene, not the brightness of a single hot pixel.
-float4 plNaturalTone(sample_t source, float daylight, float limit, float outputHDR, float protection) {
+// Log2 luminance map for multi-scale edge-preserving local tone mapping.
+float4 plLogLuma(sample_t source) {
     float3 rgb = max(source.rgb, 0.0);
     float y = dot(rgb, float3(0.2290, 0.6917, 0.0793));
+    float l = log2(y + 0.002);
+    return float4(l, l, l, 1.0);
+}
+
+// SDR and HDR share the same scene-linear development with multi-scale edge-preserving
+// local tone mapping (Google HDR+ inspired): compresses regional highlights and lifts
+// shadows in high-contrast scenes while preserving local micro-contrast and clean blacks.
+// daylight describes the exposure of the scene, not the brightness of a single hot pixel.
+float4 plNaturalTone(sample_t source, sample_t envMid, sample_t envBroad,
+                     float daylight, float limit, float outputHDR, float protection) {
+    float3 rgb = max(source.rgb, 0.0);
+    float y = dot(rgb, float3(0.2290, 0.6917, 0.0793));
+
+    // Edge-aware local luminance envelope in stops (log2) to avoid halos across strong edges.
+    float logY = log2(y + 0.002);
+    float eMid = envMid.r;
+    float eBroad = envBroad.r;
+    float dMid = (logY - eMid) / 1.25;
+    float dBroad = (logY - eBroad) / 1.85;
+    float wMid = exp(-0.5 * dMid * dMid);
+    float wBroad = exp(-0.5 * dBroad * dBroad);
+    float eLocal = (eBroad * wBroad + eMid * wMid + logY * 0.25) / (wBroad + wMid + 0.25);
+
+    // Local shadow lift: strictly targets deep shadows (< -3.4 EV) so mid-grey & skin
+    // stay anchored to true-to-life exposure; gated off near true black.
+    float shadowNeed = smoothstep(-3.4, -6.2, eLocal);
+    float blackGuard = smoothstep(0.0015, 0.016, y);
+    float sceneBright = smoothstep(-2.4, -0.3, eBroad);
+    float shadowEV = (0.15 + 0.48 * sceneBright) * shadowNeed * blackGuard;
+
+    // Local highlight compression (SDR only): starts above diffuse white (-0.40 EV ≈ 0.76)
+    // so white walls/desks/snow reach clean SDR white (0.80-0.86), while over-bright skies,
+    // sunlit panels, and windows (> 0.85) are smoothly compressed with full local detail.
+    float hlExcess = max(0.0, eLocal - (-0.40));
+    float hlComp = (0.42 + 0.36 * protection) * hlExcess / (1.0 + 0.16 * hlExcess);
+
+    // Calibrated global exposure baseline + photographic S-curve mid-tone density:
+    // grounds 18% mid-grey & skin while opening full SDR white headroom.
     float key = smoothstep(0.002, 0.077, y);
     float mid = 1.0 - smoothstep(0.15, 0.72, y);
-    float roomBase = 0.64 + 0.14 * smoothstep(0.18, 1.30, y);
-    float outdoorBase = 1.0 + 0.52 * smoothstep(0.018, 0.104, y) * mid;
-    float s = y * mix(roomBase, outdoorBase, daylight);
-    // Fixed diffuse-white shoulder: changing the HDR peak never alters the SDR base.
-    // Unit slope at the knee avoids a hard transition on walls around a light.
+    float density = pow(clamp(y, 0.08, 1.0), 0.18); // ~0.73x at 0.18 mid-grey, 1.0x at white
+    float roomBase = (0.72 + 0.14 * smoothstep(0.25, 1.15, y)) * density;
+    float outdoorBase = (0.86 + 0.12 * smoothstep(0.015, 0.09, y) * mid) * density;
+    float s = y * mix(roomBase, outdoorBase, daylight) * exp2(shadowEV - hlComp);
+
+    // Fixed diffuse-white shoulder: high enough (0.54 linear ≈ 0.76 sRGB) that diffuse white
+    // stays crisp & punchy in SDR (WeChat/etc.), rolling speculars smoothly toward 0.92-0.96.
     float bright = max(0.0, s - 0.92);
     s = min(s, 0.92) + bright / (1.0 + 0.40 * protection * bright);
-    float shoulder = 0.34;
+    float shoulder = 0.54;
     float span = 1.0 - shoulder;
     float base = min(s, shoulder) + span * (1.0 - exp(-max(0.0, s - shoulder) / span));
     // Leave separation between pastel sky and the brightest sunlit clouds.
     float sky = smoothstep(0.4, 0.92, y) * (1.0 - smoothstep(1.0, 1.52, y));
     base -= 0.04 * sky * daylight;
-    float indoor = 0.88 * smoothstep(0.15, 1.2, y);
+
+    // HDR branch: shares gentle shadow lift with SDR, preserves full physical headroom.
+    float yHDR = y * exp2(shadowEV * 0.85);
+    float indoor = 0.88 * smoothstep(0.15, 1.2, yHDR);
     float window = (1.06 + 0.68 * mid) * key;
     float strength = log2(limit) / log2(4.8);
-    float luminous = y * (1.0 + strength * mix(indoor, window, daylight));
+    float luminous = yHDR * (1.0 + strength * mix(indoor, window, daylight));
     float start = min(1.85 + 0.48 * daylight, 0.55 * limit);
     float excess = max(0.0, luminous - start);
     luminous = min(luminous, start) + excess / (1.0 + 0.60 * protection * excess / limit * 4.8);
@@ -164,6 +206,22 @@ float4 plNaturalTone(sample_t source, float daylight, float limit, float outputH
     float3 scaled = rgb * (mapped / max(y, 1e-7));
     float color = 1.0 + 0.16 * daylight * smoothstep(0.48, 1.15, y);
     scaled = max(0.0, mapped + (scaled - mapped) * color);
+
+    // Gentle luminance-preserving skin-sector calibration in linear Display P3
+    // (removes Bayer RAW green-pale cast under indoor LED/fluorescent lighting;
+    // zero effect on neutral greys, skies, foliage, or pure yellows).
+    float rg = max(0.0, scaled.r - scaled.g);
+    float gb = max(0.0, scaled.g - scaled.b);
+    float cSpan = max(scaled.r - min(scaled.g, scaled.b), 1e-5);
+    float cRatio = cSpan / max(mapped, 0.03);
+    float skinHue = smoothstep(0.12, 0.35, rg / cSpan) * smoothstep(0.10, 0.35, gb / cSpan);
+    float skinChroma = smoothstep(0.15, 0.42, cRatio) * (1.0 - smoothstep(1.25, 1.85, cRatio));
+    float skinLuma = smoothstep(0.02, 0.10, mapped) * (1.0 - smoothstep(0.60, 0.92, mapped));
+    float skinW = skinHue * skinChroma * skinLuma;
+    float3 skinFixed = scaled * float3(1.0 + 0.095 * skinW, 1.0 - 0.022 * skinW, 1.0 - 0.055 * skinW);
+    float yFix = dot(skinFixed, float3(0.2290, 0.6917, 0.0793));
+    scaled = skinFixed * (mapped / max(yFix, 1e-7));
+
     // Compress chroma towards neutral only when a channel would exceed the output gamut.
     float maxChannel = max(scaled.r, max(scaled.g, scaled.b));
     float room = max(0.0, mix(1.0, limit, outputHDR) - mapped);
@@ -192,6 +250,37 @@ float4 plAppleGainMap(sample_t sdr, sample_t hdr, float headroom) {
     float g = clamp((ratio - 1.0) / max(headroom - 1.0, 1e-4), 0.0, 1.0);
     float enc = g <= 0.0031308 ? 12.92 * g : 1.055 * pow(g, 1.0 / 2.4) - 0.055;
     return float4(enc, enc, enc, 1.0);
+}
+
+/// Real-time Focus Peaking overlay for live viewfinder (Sobel edge magnitude on luma).
+float4 plFocusPeaking(sampler source, float threshold, float4 peakColor, destination dest) {
+    float2 p = dest.coord();
+    float3 w = float3(0.2290, 0.6917, 0.0793);
+    float4 center = source.sample(source.transform(p));
+    float tl = dot(max(source.sample(source.transform(p + float2(-1.5, -1.5))).rgb, 0.0), w);
+    float tc = dot(max(source.sample(source.transform(p + float2( 0.0, -1.5))).rgb, 0.0), w);
+    float tr = dot(max(source.sample(source.transform(p + float2( 1.5, -1.5))).rgb, 0.0), w);
+    float ml = dot(max(source.sample(source.transform(p + float2(-1.5,  0.0))).rgb, 0.0), w);
+    float mr = dot(max(source.sample(source.transform(p + float2( 1.5,  0.0))).rgb, 0.0), w);
+    float bl = dot(max(source.sample(source.transform(p + float2(-1.5,  1.5))).rgb, 0.0), w);
+    float bc = dot(max(source.sample(source.transform(p + float2( 0.0,  1.5))).rgb, 0.0), w);
+    float br = dot(max(source.sample(source.transform(p + float2( 1.5,  1.5))).rgb, 0.0), w);
+    float gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
+    float gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+    float edge = sqrt(gx * gx + gy * gy);
+    float mask = smoothstep(threshold, threshold * 2.2, edge);
+    return float4(mix(center.rgb, peakColor.rgb, mask * 0.90), center.a);
+}
+
+/// Real-time Highlight Clipping Zebra overlay for live viewfinder (45-degree diagonal stripes).
+float4 plHighlightZebra(sample_t source, float threshold, float phase, destination dest) {
+    float peak = max(source.r, max(source.g, source.b));
+    if (peak < threshold) { return source; }
+    float2 p = dest.coord();
+    float stripe = fmod(p.x + p.y + phase, 14.0);
+    float3 zebraColor = stripe < 6.0 ? float3(1.0, 0.18, 0.24) : float3(1.0, 0.96, 0.96);
+    float strength = smoothstep(threshold, threshold + 0.04, peak);
+    return float4(mix(source.rgb, zebraColor, strength * 0.78), source.a);
 }
 
 }

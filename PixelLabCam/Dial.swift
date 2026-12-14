@@ -18,10 +18,10 @@ struct DialSpec {
     private var owner: UUID?
     private var attachedKey: String?
     private var onDrag: ((CGFloat, Int) -> Void)?
-    private var onEnd: ((CGFloat) -> Void)?
+    private var onEnd: ((CGFloat, (() -> Void)?) -> Void)?
     private var pending: (key: String, tx: CGFloat, startTick: Int)?
 
-    func attach(key: String, id: UUID, onDrag: @escaping (CGFloat, Int) -> Void, onEnd: @escaping (CGFloat) -> Void) {
+    func attach(key: String, id: UUID, onDrag: @escaping (CGFloat, Int) -> Void, onEnd: @escaping (CGFloat, (() -> Void)?) -> Void) {
         self.owner = id
         self.attachedKey = key
         self.onDrag = onDrag
@@ -46,10 +46,46 @@ struct DialSpec {
         }
     }
 
-    func dragEnded(key: String, velocity vx: CGFloat) {
+    func dragEnded(key: String, velocity vx: CGFloat, onSettled: (() -> Void)? = nil) {
         if pending?.key == key { pending = nil }
-        if attachedKey == key {
-            onEnd?(vx)
+        if attachedKey == key, let onEnd {
+            onEnd(vx, onSettled)
+        } else {
+            onSettled?()
+        }
+    }
+}
+
+enum DialColorStyle {
+    case plain
+    /// Cool Blue (2500K) → Neutral White (5500K) → Warm Amber/Yellow (10000K)
+    case wbTemp
+    /// Green (-50) → Neutral White (0) → Magenta (+50)
+    case wbTint
+
+    func tickColor(fraction f: Double) -> Color {
+        let t = min(1, max(0, f))
+        switch self {
+        case .plain:
+            return .white
+        case .wbTemp:
+            // Blue (0.28, 0.64, 1.0) → White (1,1,1) at t=0.40 (5500K) → Amber (1.0, 0.72, 0.20)
+            if t < 0.40 {
+                let u = t / 0.40
+                return Color(red: 0.28 + 0.72 * u, green: 0.64 + 0.36 * u, blue: 1.0)
+            } else {
+                let u = (t - 0.40) / 0.60
+                return Color(red: 1.0, green: 1.0 - 0.26 * u, blue: 1.0 - 0.80 * u)
+            }
+        case .wbTint:
+            // Green (0.22, 0.86, 0.48) → White (1,1,1) at t=0.50 → Magenta (0.96, 0.30, 0.80)
+            if t < 0.50 {
+                let u = t / 0.50
+                return Color(red: 0.22 + 0.78 * u, green: 0.86 + 0.14 * u, blue: 0.48 + 0.52 * u)
+            } else {
+                let u = (t - 0.50) / 0.50
+                return Color(red: 1.0 - 0.04 * u, green: 1.0 - 0.70 * u, blue: 1.0 - 0.20 * u)
+            }
         }
     }
 }
@@ -62,8 +98,11 @@ struct DialRuler: View {
     /// Current tick in the model.
     let tick: Int
     let active: Bool
+    var colorStyle: DialColorStyle = .plain
+    var tickSpacing: CGFloat = DialRuler.spacing
     var bridgeKey: String = ""
     var bridge: DialBridge? = nil
+    var onInteract: (() -> Void)? = nil
     let onChange: (Int) -> Void
 
     static let spacing: CGFloat = 12
@@ -78,43 +117,50 @@ struct DialRuler: View {
         Canvas(rendersAsynchronously: false) { ctx, size in
             let mid = size.width / 2
             let pos = dragBase == nil && coast == nil ? CGFloat(tick) : offset
-            let half = Int(size.width / Self.spacing / 2) + 2
+            let half = Int(size.width / tickSpacing / 2) + 2
             let first = max(0, Int(pos.rounded(.down)) - half), last = min(spec.steps, Int(pos.rounded(.up)) + half)
+            let denom = max(1.0, Double(spec.steps))
             if first <= last {
                 for i in first...last {
-                    let x = mid + (CGFloat(i) - pos) * Self.spacing
+                    let x = mid + (CGFloat(i) - pos) * tickSpacing
                     let k = ((i - spec.majorOffset) % spec.major + spec.major) % spec.major
                     let major = k == 0
                     let mid5 = spec.major % 2 == 0 && k == spec.major / 2
-                    let fade = max(0, 1 - abs(x - mid) / mid)
-                    let h: CGFloat = major ? 14 : (mid5 ? 9 : 5)
-                    ctx.fill(Path(CGRect(x: x - (major ? 0.75 : 0.5), y: 20, width: major ? 1.5 : 1, height: h)),
-                             with: .color(.white.opacity(0.18 + 0.7 * fade)))
+                    let fade = max(0, 1 - abs(x - mid) / max(mid, 1))
+                    let h: CGFloat = major ? 12 : (mid5 ? 8 : 5)
+                    let baseColor = colorStyle.tickColor(fraction: Double(i) / denom)
+                    ctx.fill(Path(CGRect(x: x - (major ? 0.75 : 0.5), y: 11, width: major ? 1.5 : 1, height: h)),
+                             with: .color(baseColor.opacity(0.24 + 0.72 * fade)))
                     if major {
                         ctx.draw(Text(spec.label(i)).font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.3 + 0.6 * fade)),
-                                 at: CGPoint(x: x, y: 46))
+                                    .foregroundStyle(baseColor.opacity(0.35 + 0.62 * fade)),
+                                 at: CGPoint(x: x, y: 34))
                     }
                 }
             }
             if let c = spec.center {
-                let x = mid + (CGFloat(c) - pos) * Self.spacing
-                ctx.fill(Path(ellipseIn: CGRect(x: x - 2, y: 12, width: 4, height: 4)), with: .color(.white.opacity(0.75)))
+                let x = mid + (CGFloat(c) - pos) * tickSpacing
+                ctx.fill(Path(ellipseIn: CGRect(x: x - 2, y: 4, width: 4, height: 4)), with: .color(.white.opacity(0.75)))
             }
-            ctx.fill(Path(CGRect(x: mid - 1, y: 14, width: 2, height: 26)), with: .color(active ? .yellow : .white))
+            let needleColor: Color = colorStyle == .plain
+                ? (active ? .yellow : .white)
+                : colorStyle.tickColor(fraction: Double(pos) / denom)
+            ctx.fill(Path(CGRect(x: mid - 1, y: 6, width: 2, height: 21)), with: .color(needleColor))
         }
-        .frame(height: 58)
+        .frame(height: 42)
         .contentShape(Rectangle())
         .gesture(drag)
-        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.18),
-                                     .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
+        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.14),
+                                     .init(color: .black, location: 0.86), .init(color: .clear, location: 1)],
                              startPoint: .leading, endPoint: .trailing))
         .onDisappear {
             coast?.cancel()
             bridge?.detach(id: bridgeID)
         }
         .onAppear {
-            bridge?.attach(key: bridgeKey, id: bridgeID, onDrag: { dragChanged($0, startTick: $1) }, onEnd: { dragEnded(velocity: $0) })
+            if !bridgeKey.isEmpty {
+                bridge?.attach(key: bridgeKey, id: bridgeID, onDrag: { dragChanged($0, startTick: $1) }, onEnd: { dragEnded(velocity: $0, onSettled: $1) })
+            }
             DialBench.shared.drive = { tr in
                 if let tr { dragChanged(tr) } else { dragEnded(velocity: -1800) }
             }
@@ -122,8 +168,11 @@ struct DialRuler: View {
     }
 
     private var drag: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { g in dragChanged(g.translation.width) }
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { g in
+                onInteract?()
+                dragChanged(g.translation.width)
+            }
             .onEnded { g in dragEnded(velocity: g.velocity.width) }
     }
 
@@ -134,13 +183,13 @@ struct DialRuler: View {
             dragBase = CGFloat(base); offset = CGFloat(base); lastSent = base
             PLHaptics.prepareSelection()
         }
-        set(dragBase! - tx / Self.spacing, final: false)
+        set(dragBase! - tx / tickSpacing, final: false)
     }
 
-    private func dragEnded(velocity vx: CGFloat) {
-                let v = -vx / Self.spacing        // ticks per second
+    private func dragEnded(velocity vx: CGFloat, onSettled: (() -> Void)? = nil) {
+                let v = -vx / tickSpacing        // ticks per second
                 dragBase = nil
-                guard abs(v) > 8 else { settle(); return }
+                guard abs(v) > 8 else { settle(); onSettled?(); return }
                 coast = Task { @MainActor in
                     var vel = v, p = offset
                     let dt: CGFloat = 1.0 / 120
@@ -150,9 +199,11 @@ struct DialRuler: View {
                         set(p, final: false)
                         try? await Task.sleep(nanoseconds: 8_333_333)
                     }
+                    guard !Task.isCancelled else { return }
                     offset = p
                     coast = nil
                     settle()
+                    if !Task.isCancelled { onSettled?() }
                 }
     }
 

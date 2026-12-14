@@ -12,10 +12,13 @@ enum PLKernels {
     static let defringe: CIKernel? = library.flatMap { try? CIKernel(functionName: "plDefringe", fromMetalLibraryData: $0) }
     static let portrait = library.flatMap { try? CIKernel(functionName: "plPortraitFill", fromMetalLibraryData: $0) }
     static let shadow = library.flatMap { try? CIKernel(functionName: "plShadowClean", fromMetalLibraryData: $0) }
+    static let logLuma: CIKernel? = library.flatMap { try? CIKernel(functionName: "plLogLuma", fromMetalLibraryData: $0) }
     static let tone: CIKernel? = library.flatMap { try? CIKernel(functionName: "plNaturalTone", fromMetalLibraryData: $0) }
     static let finish: CIKernel? = library.flatMap { try? CIKernel(functionName: "plFinish", fromMetalLibraryData: $0) }
     static let carry: CIKernel? = library.flatMap { try? CIKernel(functionName: "plCarryHeadroom", fromMetalLibraryData: $0) }
     static let appleGainMap: CIKernel? = library.flatMap { try? CIKernel(functionName: "plAppleGainMap", fromMetalLibraryData: $0) }
+    static let focusPeaking: CIKernel? = library.flatMap { try? CIKernel(functionName: "plFocusPeaking", fromMetalLibraryData: $0) }
+    static let highlightZebra: CIKernel? = library.flatMap { try? CIKernel(functionName: "plHighlightZebra", fromMetalLibraryData: $0) }
 }
 
 /// Passes the RAW pipeline's scene-linear image through unchanged and remembers it.

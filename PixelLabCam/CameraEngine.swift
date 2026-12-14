@@ -5,6 +5,7 @@ import UIKit
 
 @MainActor
 final class CameraEngine: NSObject, ObservableObject {
+    static weak var current: CameraEngine?
     @Published var lens: Lens = .back1x
     @Published var frontLens: Lens = .front
     @Published var pipeline: Pipeline = .raw {
@@ -12,21 +13,37 @@ final class CameraEngine: NSObject, ObservableObject {
     }
     @Published var available: Set<Pipeline> = []
     @Published var frontFrame: FrontFrame = .portrait
+    @Published var photoAspect: PhotoAspect = .ratio3x2
     @Published var nativeFrontFrame = false     // device supports dynamic aspect ratio
     @Published var stack: StackMode = .auto
     @Published var maxBracket = 0
     @Published var mirrorFront = false
+    /// True only during active hardware exposure/readout (~100–250ms), never blocks burst shooting during background develop.
     @Published var busy = false
+    /// Number of captured shots currently queued/developing in the low-priority background pipeline.
+    @Published var pendingJobs = 0
     @Published var controlsFullscreen = false
     @Published var lastThumb: UIImage?
     @Published var toast: String?
     @Published var uiRotation: Double = 0
+    @Published var levelAngle: Double = 0
+    @Published var levelFlat = false
+    /// Gravity X/Y components when flat (overhead / upward), used for 2D eccentric ball spirit level.
+    @Published var levelBallX: Double = 0
+    @Published var levelBallY: Double = 0
+    /// Magnetic North heading angle (degrees, 0 = top of device points North) for the outer level ring.
+    @Published var compassHeading: Double = 0
+    @Published var hasCompass = false
+    /// Tilt angle from flat (degrees) within which the eccentric ball spirit level activates (smaller = harder to trigger).
+    var levelBallTriggerAngle: Double = 18.0
+    @Published var flashMode: FlashMode = .off
 
     // Exposure / WB / focus. nil = auto.
     @Published var iso: Float? { didSet { applyExposure() } }
     @Published var shutter: Double? { didSet { applyExposure() } }
     @Published var ev: Float = 0 { didSet { applyEV() } }
     @Published var kelvin: Float? { didSet { applyWB() } }
+    @Published var tint: Float = 0 { didSet { if kelvin != nil { applyWB() } } }
     @Published var focus: Float? { didSet { applyFocus() } }
 
     @Published var isoRange: ClosedRange<Float> = 50...3200
@@ -35,9 +52,12 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var liveISO: Float = 0
     @Published var liveShutter: Double = 0
     @Published var liveKelvin: Float = 5500
+    @Published var liveTint: Float = 0
     @Published var liveFocus: Float = 0.5
     @Published var liveClip: Float = 0
     @Published var liveMeterEV: Float = 0
+    /// Latest capture latency telemetry in milliseconds (shutterReady = time until next shot allowed).
+    @Published var lastCaptureTiming: (frames: Int, shutterReadyMs: Int, deliveredMs: Int)?
     private var lastAutoFollowTime: Date = .distantPast
 
     let session = AVCaptureSession()
@@ -50,11 +70,14 @@ final class CameraEngine: NSObject, ObservableObject {
     private var subjectObs: NSObjectProtocol?
     private var readoutTimer: Timer?
     private var inFlight: [Int64: CaptureJob] = [:]
+    private let processingQueue = BackgroundDevelopQueue()
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationObs: NSKeyValueObservation?
     private var captureAngle: CGFloat = 90
     private let motion = CMMotionManager()
     var develop = DevelopSettings()
+    /// Pauses high-frequency @Published sensor/motion updates while modal sheets are open so SwiftUI menus never flicker.
+    var uiPaused = false
     var cameraControlSliders = true {
         didSet {
             guard oldValue != cameraControlSliders, let d = device else { return }
@@ -67,10 +90,24 @@ final class CameraEngine: NSObject, ObservableObject {
     private var lookControlPicker: AVCaptureIndexPicker?
     private var evControlSlider: AVCaptureSystemExposureBiasSlider?
 
+    /// Pauses the live AVCaptureSession while browsing the photo gallery / RAW editor to save GPU/battery.
+    func setSessionPaused(_ paused: Bool, preview: LivePreview) {
+        guard started, !demo else { return }
+        sessionQueue.async { [session] in
+            if paused {
+                if session.isRunning { session.stopRunning() }
+            } else if !session.isRunning {
+                preview.prepareForSessionRestart()
+                session.startRunning()
+            }
+        }
+    }
+
     /// True when there is no camera (simulator): the UI runs on a demo image with fixed readouts.
     @Published var demo = false
 
     func start() async {
+        Self.current = self
         guard !started else { return }
         started = true
         if AVCaptureDevice.default(for: .video) == nil {
@@ -249,15 +286,22 @@ final class CameraEngine: NSObject, ObservableObject {
     /// "portrait" frame taken with the phone sideways is a landscape photo. Applied as a centre
     /// crop after capture; a no-op when the sensor already delivered that aspect.
     var pendingCrop: CGFloat? {
-        guard lens.isFront else { return nil }
         let sideways = abs(uiRotation) == 90
-        return sideways ? 1 / frontFrame.ratio : frontFrame.ratio
+        if lens.isFront {
+            let base = frontFrame == .portrait ? photoAspect.portraitRatio : photoAspect.landscapeRatio
+            return sideways ? (1 / base) : base
+        }
+        // Native back sensor is 3:4 (portrait) / 4:3 (landscape). Crop whenever another aspect is selected.
+        guard photoAspect != .ratio4x3 else { return nil }
+        return sideways ? photoAspect.landscapeRatio : photoAspect.portraitRatio
     }
 
     /// Aspect of the viewfinder (width/height).
     var viewfinderAspect: CGFloat {
-        if lens.isFront { return frontFrame.ratio }
-        return 3.0 / 4.0
+        if lens.isFront {
+            return frontFrame == .portrait ? photoAspect.portraitRatio : photoAspect.landscapeRatio
+        }
+        return photoAspect.portraitRatio
     }
 
     private func refreshCapabilities() {
@@ -268,6 +312,8 @@ final class CameraEngine: NSObject, ObservableObject {
         evRange = d.minExposureTargetBias...d.maxExposureTargetBias
         if let m = f.supportedMaxPhotoDimensions.max(by: { $0.width * $0.height < $1.width * $1.height }) { photoOutput.maxPhotoDimensions = m }
         photoOutput.maxPhotoQualityPrioritization = .quality
+        if photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = true }
+        if photoOutput.isFastCapturePrioritizationSupported { photoOutput.isFastCapturePrioritizationEnabled = true }
         photoOutput.isAppleProRAWEnabled = photoOutput.isAppleProRAWSupported
         maxBracket = photoOutput.maxBracketedCapturePhotoCount
         let raws = photoOutput.availableRawPhotoPixelFormatTypes
@@ -280,13 +326,13 @@ final class CameraEngine: NSObject, ObservableObject {
 
     private func observe(_ d: AVCaptureDevice) {
         observers = [
-            d.observe(\.iso, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.iso; Task { @MainActor in self?.liveISO = v } },
-            d.observe(\.exposureDuration, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.exposureDuration.seconds; Task { @MainActor in self?.liveShutter = v } },
-            d.observe(\.lensPosition, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.lensPosition; Task { @MainActor in self?.liveFocus = v } },
+            d.observe(\.iso, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.iso; Task { @MainActor in guard let self, !self.uiPaused else { return }; self.liveISO = v } },
+            d.observe(\.exposureDuration, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.exposureDuration.seconds; Task { @MainActor in guard let self, !self.uiPaused else { return }; self.liveShutter = v } },
+            d.observe(\.lensPosition, options: [.initial, .new]) { [weak self] dev, _ in let v = dev.lensPosition; Task { @MainActor in guard let self, !self.uiPaused else { return }; self.liveFocus = v } },
             d.observe(\.exposureTargetOffset, options: [.initial, .new]) { [weak self] dev, _ in
                 let offset = dev.exposureTargetOffset
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, !self.uiPaused else { return }
                     self.liveMeterEV = offset
                     self.autoFollowExposureIfNeeded(offset: offset)
                 }
@@ -294,8 +340,12 @@ final class CameraEngine: NSObject, ObservableObject {
             d.observe(\.deviceWhiteBalanceGains, options: [.initial, .new]) { [weak self] dev, _ in
                 let g = dev.deviceWhiteBalanceGains
                 let ok = [g.redGain, g.greenGain, g.blueGain].allSatisfy { $0 >= 1 && $0 <= dev.maxWhiteBalanceGain }
-                let t = ok ? dev.temperatureAndTintValues(for: g).temperature : 5500
-                Task { @MainActor in self?.liveKelvin = t }
+                let tt = ok ? dev.temperatureAndTintValues(for: g) : AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: 5500, tint: 0)
+                Task { @MainActor in
+                    guard let self, !self.uiPaused else { return }
+                    self.liveKelvin = tt.temperature
+                    self.liveTint = tt.tint
+                }
             },
         ]
         if let subjectObs { NotificationCenter.default.removeObserver(subjectObs) }
@@ -318,7 +368,7 @@ final class CameraEngine: NSObject, ObservableObject {
         readoutTimer?.invalidate()
         readoutTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, let dev = self.device else { return }
+                guard let self, !self.uiPaused, let dev = self.device else { return }
                 let curISO = dev.iso
                 let curShutter = dev.exposureDuration.seconds
                 let curMeter = dev.exposureTargetOffset
@@ -331,12 +381,75 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func startMotion() {
+        let frames = CMMotionManager.availableAttitudeReferenceFrames()
+        if motion.isDeviceMotionAvailable {
+            motion.deviceMotionUpdateInterval = 1.0 / 30.0
+            let useMag = frames.contains(.xMagneticNorthZVertical)
+            let ref: CMAttitudeReferenceFrame = useMag ? .xMagneticNorthZVertical : .xArbitraryZVertical
+            motion.startDeviceMotionUpdates(using: ref, to: .main) { [weak self] dm, _ in
+                guard let self, !self.uiPaused, let dm else { return }
+                let g = dm.gravity
+                let flatCos = cos(self.levelBallTriggerAngle * .pi / 180.0)
+                let flat = abs(g.z) >= flatCos
+                if self.levelFlat != flat { self.levelFlat = flat }
+
+                // Smooth 2D eccentric ball offsets for overhead / upward shooting.
+                let targetX = g.x
+                let targetY = g.y
+                self.levelBallX += (targetX - self.levelBallX) * 0.30
+                self.levelBallY += (targetY - self.levelBallY) * 0.30
+
+                // Magnetic North heading for outer compass ring (when heading is valid).
+                if useMag && dm.heading >= 0 {
+                    if !self.hasCompass { self.hasCompass = true }
+                    // Shortest-arc angular smoothing for compass heading (degrees clockwise from North).
+                    var diff = dm.heading - self.compassHeading
+                    while diff > 180 { diff -= 360 }
+                    while diff < -180 { diff += 360 }
+                    self.compassHeading = (self.compassHeading + diff * 0.25 + 360).truncatingRemainder(dividingBy: 360)
+                } else if self.hasCompass {
+                    self.hasCompass = false
+                }
+
+                guard !flat else { return }
+                if abs(g.z) < 0.72 {
+                    let deg: Double = abs(g.x) > abs(g.y) ? (g.x > 0 ? -90 : 90) : (g.y > 0 ? 180 : 0)
+                    if self.uiRotation != deg { self.uiRotation = deg }
+                }
+                let rawDeg = atan2(g.x, -g.y) * 180 / .pi
+                let nearest = (rawDeg / 90).rounded() * 90
+                var tilt = rawDeg - nearest
+                if tilt > 45 { tilt -= 90 }
+                if tilt < -45 { tilt += 90 }
+                let smoothed = self.levelAngle + (tilt - self.levelAngle) * 0.28
+                if abs(smoothed - self.levelAngle) > 0.08 {
+                    self.levelAngle = smoothed
+                }
+            }
+            return
+        }
         guard motion.isAccelerometerAvailable else { return }
-        motion.accelerometerUpdateInterval = 0.2
+        motion.accelerometerUpdateInterval = 1.0 / 30.0
         motion.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
-            guard let self, let a = data?.acceleration, abs(a.z) < 0.8 else { return }
-            let deg: Double = abs(a.x) > abs(a.y) ? (a.x > 0 ? -90 : 90) : (a.y > 0 ? 180 : 0)
-            if self.uiRotation != deg { self.uiRotation = deg }
+            guard let self, !self.uiPaused, let a = data?.acceleration else { return }
+            let flat = abs(a.z) >= cos(self.levelBallTriggerAngle * .pi / 180)
+            if self.levelFlat != flat { self.levelFlat = flat }
+            self.levelBallX += (a.x - self.levelBallX) * 0.30
+            self.levelBallY += (a.y - self.levelBallY) * 0.30
+            guard !flat else { return }
+            if abs(a.z) < 0.72 {
+                let deg: Double = abs(a.x) > abs(a.y) ? (a.x > 0 ? -90 : 90) : (a.y > 0 ? 180 : 0)
+                if self.uiRotation != deg { self.uiRotation = deg }
+            }
+            let rawDeg = atan2(a.x, -a.y) * 180 / .pi
+            let nearest = (rawDeg / 90).rounded() * 90
+            var tilt = rawDeg - nearest
+            if tilt > 45 { tilt -= 90 }
+            if tilt < -45 { tilt += 90 }
+            let smoothed = self.levelAngle + (tilt - self.levelAngle) * 0.28
+            if abs(smoothed - self.levelAngle) > 0.08 {
+                self.levelAngle = smoothed
+            }
         }
     }
 
@@ -430,9 +543,10 @@ final class CameraEngine: NSObject, ObservableObject {
 
     func applyWB() {
         let kVal = kelvin
+        let tVal = tint
         configureAsync { d in
             if let k = kVal, d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
-                var g = d.deviceWhiteBalanceGains(for: .init(temperature: k, tint: 0))
+                var g = d.deviceWhiteBalanceGains(for: .init(temperature: k, tint: tVal))
                 let m = d.maxWhiteBalanceGain
                 g.redGain = min(max(g.redGain, 1), m); g.greenGain = min(max(g.greenGain, 1), m); g.blueGain = min(max(g.blueGain, 1), m)
                 d.setWhiteBalanceModeLocked(with: g, completionHandler: nil)
@@ -500,13 +614,14 @@ final class CameraEngine: NSObject, ObservableObject {
         }
         let raws = photoOutput.availableRawPhotoPixelFormatTypes
         let hevc: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc]
+        let wantFlash = flashMode != .off && photoOutput.supportedFlashModes.contains(flashMode.avMode)
         var settings: AVCapturePhotoSettings
         var bracket = 1
 
         switch pipeline {
         case .raw:
             guard let raw = raws.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }) else { toast = "此镜头不支持 RAW"; return }
-            let offsets = stack.offsets(clipped: liveClip, capacity: maxBracket)
+            let offsets = wantFlash ? [Float(0)] : stack.offsets(clipped: liveClip, capacity: maxBracket)
             if offsets.count > 1 {
                 bracket = offsets.count
                 let t0 = d.exposureDuration.seconds, i0 = d.iso, minT = d.activeFormat.minExposureDuration.seconds
@@ -516,19 +631,34 @@ final class CameraEngine: NSObject, ObservableObject {
                     return AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(exposureDuration: CMTime(seconds: t, preferredTimescale: 1_000_000_000), iso: i)
                 }
                 let b = AVCapturePhotoBracketSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: nil, processedFileType: nil, bracketedSettings: brackets)
-                if photoOutput.isLensStabilizationDuringBracketedCaptureSupported { b.isLensStabilizationEnabled = true }
+                // Only pay the ~150-250ms OIS settling penalty for slow shutters where handshake matters.
+                if photoOutput.isLensStabilizationDuringBracketedCaptureSupported {
+                    b.isLensStabilizationEnabled = t0 >= (1.0 / 45.0)
+                }
                 settings = b
             } else {
                 settings = AVCapturePhotoSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: nil, processedFileType: nil)
+                if wantFlash {
+                    settings.flashMode = flashMode.avMode
+                    if photoOutput.isAutoRedEyeReductionSupported { settings.isAutoRedEyeReductionEnabled = false }
+                }
             }
             settings.photoQualityPrioritization = .speed
         case .proRAW:
             guard let raw = raws.first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }) else { toast = "此镜头不支持 ProRAW"; return }
             settings = AVCapturePhotoSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: nil, processedFileType: nil)
-            settings.photoQualityPrioritization = .quality
+            if wantFlash {
+                settings.flashMode = flashMode.avMode
+                if photoOutput.isAutoRedEyeReductionSupported { settings.isAutoRedEyeReductionEnabled = false }
+            }
+            settings.photoQualityPrioritization = wantFlash ? .speed : .quality
         case .system, .systemLight:
             settings = AVCapturePhotoSettings(format: hevc)
-            settings.photoQualityPrioritization = pipeline == .system ? .quality : .speed
+            if wantFlash {
+                settings.flashMode = flashMode.avMode
+                if photoOutput.isAutoRedEyeReductionSupported { settings.isAutoRedEyeReductionEnabled = false }
+            }
+            settings.photoQualityPrioritization = (pipeline == .system && !wantFlash) ? .quality : .speed
         }
         if pipeline.isRAW, let dm = d.activeFormat.supportedMaxPhotoDimensions.min(by: { $0.width * $0.height < $1.width * $1.height }) {
             settings.maxPhotoDimensions = dm
@@ -539,9 +669,25 @@ final class CameraEngine: NSObject, ObservableObject {
         busy = true
         let job = CaptureJob(pipeline: pipeline, lens: lens, develop: develop, mirrored: lens.isFront && mirrorFront && pipeline.isRAW, crop: pendingCrop)
         job.needsAppleRef = pipeline.isRAW && develop.keepApplePhoto
+        job.flashMode = wantFlash ? flashMode.avMode : .off
+        job.expectedFrames = bracket
+        job.tStart = CFAbsoluteTimeGetCurrent()
         inFlight[settings.uniqueID] = job
         photoOutput.capturePhoto(with: settings, delegate: self)
         if bracket > 1 { toast = "包围曝光 \(bracket) 张，请保持稳定" }
+    }
+
+    /// Fires once per `capturePhoto` call as soon as sensor exposure completes for the entire
+    /// bracket; releases `busy` immediately so the user can shoot the next photo without waiting
+    /// for 3×10MB DNG serialization (`didFinishProcessingPhoto` / `didFinishCaptureFor`).
+    fileprivate func hardwareFrameCaptured(_ id: Int64) {
+        guard let job = inFlight[id] else { return }
+        job.capturedFrames += 1
+        if !job.needsAppleRef && !job.shutterReleased {
+            job.shutterReleased = true
+            job.tShutterReady = CFAbsoluteTimeGetCurrent()
+            busy = false
+        }
     }
 
     fileprivate func finish(_ id: Int64, error: Error?) {
@@ -557,7 +703,11 @@ final class CameraEngine: NSObject, ObservableObject {
                 }
             }
             let ref = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
-            ref.photoQualityPrioritization = .quality
+            if job.flashMode != .off && photoOutput.supportedFlashModes.contains(job.flashMode) {
+                ref.flashMode = job.flashMode
+                if photoOutput.isAutoRedEyeReductionSupported { ref.isAutoRedEyeReductionEnabled = false }
+            }
+            ref.photoQualityPrioritization = job.flashMode != .off ? .speed : .balanced
             ref.maxPhotoDimensions = photoOutput.maxPhotoDimensions
             inFlight[ref.uniqueID] = job
             toast = "正在补拍系统对照图…"
@@ -567,14 +717,42 @@ final class CameraEngine: NSObject, ObservableObject {
         if let error, job.rawFrames.isEmpty && job.processedData == nil {
             toast = "拍摄失败：\(error.localizedDescription)"; busy = false; return
         }
-        Task.detached(priority: .userInitiated) {
-            let r = await Developer.process(job)
-            await MainActor.run { self.busy = false; self.lastThumb = r.thumb ?? self.lastThumb; self.toast = r.message }
+        let now = CFAbsoluteTimeGetCurrent()
+        job.tDelivered = now
+        if !job.shutterReleased {
+            job.shutterReleased = true
+            job.tShutterReady = now
+            busy = false
+        }
+        let readyMs = Int(((job.tShutterReady - job.tStart) * 1000).rounded())
+        let delivMs = Int(((job.tDelivered - job.tStart) * 1000).rounded())
+        lastCaptureTiming = (frames: max(1, job.rawFrames.count), shutterReadyMs: readyMs, deliveredMs: delivMs)
+        pendingJobs += 1
+        let queue = processingQueue
+        Task.detached(priority: .utility) {
+            let r = await queue.process(job)
+            await MainActor.run {
+                self.pendingJobs = max(0, self.pendingJobs - 1)
+                self.lastThumb = r.thumb ?? self.lastThumb
+                self.toast = r.message
+            }
         }
     }
 }
 
+/// Serial low-priority actor: ensures at most one heavy 48MP RAW/Metal develop runs at a time,
+/// preventing memory spikes and keeping GPU headroom free for 60/120fps live preview.
+private actor BackgroundDevelopQueue {
+    func process(_ job: CaptureJob) async -> Developer.Result {
+        await Developer.process(job)
+    }
+}
+
 extension CameraEngine: AVCapturePhotoCaptureDelegate {
+    nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        let id = resolvedSettings.uniqueID
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.hardwareFrameCaptured(id) } }
+    }
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let id = photo.resolvedSettings.uniqueID
         let data = photo.fileDataRepresentation()
