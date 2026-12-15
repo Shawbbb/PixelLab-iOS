@@ -603,14 +603,21 @@ extension ImagingTests {
         XCTAssertGreaterThan(photo.contentInset.top, 44)
         XCTAssertTrue(photo.topEdgeEffect.isHidden)
         XCTAssertGreaterThanOrEqual(canvas.frame.minY - photo.contentOffset.y, photo.contentInset.top - 1)
-        let expandedHeight = photo.bounds.height
-        photo.setZoomScale(2, animated: false)
+        let initialImageHeight = canvas.bounds.height
+        XCTAssertEqual(photo.bounds.height, window.bounds.height, accuracy: 1)
+        XCTAssertLessThanOrEqual(canvas.frame.maxY - photo.contentOffset.y,
+                                 photo.bounds.height - photo.contentInset.bottom + 1)
+        photo.setZoomScale(3, animated: false)
         photo.contentOffset.y = 100
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertFalse(photo.topEdgeEffect.isHidden)
-        photo.bounds.size.height += 100
+        XCTAssertGreaterThan(canvas.frame.maxY - photo.contentOffset.y,
+                             photo.bounds.height - photo.contentInset.bottom)
+        let zoomedSize = canvas.frame.size
+        photo.previewBottom += 100
         photo.layoutIfNeeded()
-        XCTAssertEqual(photo.zoomScale, 2)
+        XCTAssertEqual(photo.zoomScale, 3)
+        XCTAssertEqual(canvas.frame.size, zoomedSize)
         photo.setZoomScale(1, animated: false)
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertTrue(photo.topEdgeEffect.isHidden)
@@ -622,10 +629,37 @@ extension ImagingTests {
         defer { compact.view.removeFromSuperview() }
         try await Task.sleep(for: .seconds(1))
         let large = try XCTUnwrap(preview(compact.view))
-        XCTAssertGreaterThan(large.bounds.height, expandedHeight)
+        let largeCanvas = try XCTUnwrap(large.viewForZooming(in: large))
+        XCTAssertGreaterThanOrEqual(largeCanvas.bounds.height, initialImageHeight)
+        XCTAssertEqual(large.bounds.height, window.bounds.height, accuracy: 1)
         XCTAssertTrue(large.topEdgeEffect.isHidden)
-        let bottomGap = window.bounds.maxY - large.convert(large.bounds, to: window).maxY
-        XCTAssertEqual(bottomGap, 80 + 8 + 12, accuracy: 1)
+        XCTAssertEqual(large.contentInset.bottom, 80 + 8 + 12, accuracy: 1)
+        let expanded = UIHostingController(rootView: NavigationStack {
+            Review(shot: shot, initialURL: shot.displayURL, onVersionsChanged: { _ in }, listHeight: 1000)
+        }.preferredColorScheme(.dark))
+        expanded.view.frame = window.bounds
+        window.addSubview(expanded.view)
+        defer { expanded.view.removeFromSuperview() }
+        try await Task.sleep(for: .seconds(1))
+        func list(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, !(view is PhotoScrollView) { return scroll }
+            for child in view.subviews {
+                if let match = list(child) { return match }
+            }
+            return nil
+        }
+        let inner = try XCTUnwrap(list(expanded.view))
+        let visibleHeight = inner.bounds.height - inner.adjustedContentInset.top - inner.adjustedContentInset.bottom
+        XCTAssertEqual(visibleHeight + 106, window.bounds.height / 2, accuracy: 1)
+        XCTAssertTrue(inner.isScrollEnabled)
+        XCTAssertFalse(try XCTUnwrap(list(host.view)).isScrollEnabled)
+        XCTAssertGreaterThan(inner.contentSize.height, visibleHeight)
+        let end = inner.contentSize.height + inner.adjustedContentInset.bottom - inner.bounds.height
+        inner.contentOffset.y = end
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(inner.contentOffset.y, end, accuracy: 1)
+        XCTAssertEqual(inner.bounds.height - inner.adjustedContentInset.top - inner.adjustedContentInset.bottom,
+                       visibleHeight, accuracy: 1)
     }
 }
 

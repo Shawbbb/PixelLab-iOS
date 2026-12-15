@@ -12,10 +12,15 @@ extension Look {
 
 // Keep pan/zoom on UIKit's scrolling path. Only a one-finger pull at fit
 // scale sends interactive dismissal progress back to the SwiftUI pager.
-private struct RAWPreview<Controls: View>: UIViewRepresentable {
+private struct RAWPreview<Controls: View>: UIViewRepresentable, Animatable {
     let image: UIImage?
     let url: URL
     let top: CGFloat
+    var bottom: CGFloat
+    var animatableData: CGFloat {
+        get { bottom }
+        set { bottom = newValue }
+    }
     @ViewBuilder var controls: () -> Controls
 
     final class Surface: UIView {
@@ -61,6 +66,7 @@ private struct RAWPreview<Controls: View>: UIViewRepresentable {
 
     func updateUIView(_ surface: Surface, context: Context) {
         surface.header.configuration = configuration
+        surface.photo.previewBottom = bottom
         if surface.top != top {
             surface.top = top
             surface.setNeedsLayout()
@@ -78,6 +84,13 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     private var url: URL?
     private var viewport: CGSize?
     private var lastSize = CGSize.zero
+    // Keep a full-screen scroll surface. The list only affects the fit scale.
+    // Freeze that scale while inspecting a detail, even if the list moves.
+    var previewBottom: CGFloat = 0 {
+        didSet {
+            if previewBottom != oldValue && zoomScale == minimumZoomScale { setNeedsLayout() }
+        }
+    }
     private var onPull: ((CGSize, Bool) -> Void)?
     private lazy var pull = UIPanGestureRecognizer(target: self, action: #selector(pulling))
     private var tile = CGRect.zero
@@ -162,11 +175,15 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
         // Keep the independent pinch recognizer available at minimum scale.
         if atRest && panGestureRecognizer.isEnabled { panGestureRecognizer.isEnabled = false }
         let size = bounds.size
+        if zoomScale == minimumZoomScale && contentInset.bottom != previewBottom {
+            contentInset.bottom = previewBottom
+            lastSize = .zero
+        }
         guard size != lastSize, size.width > 0, size.height > 0,
               let photo = hdr.image?.size, photo.width > 0, photo.height > 0 else { return }
         lastSize = size
 
-        let area = viewport ?? CGSize(width: size.width, height: max(1, size.height - contentInset.top))
+        let area = viewport ?? CGSize(width: size.width, height: max(1, size.height - contentInset.top - contentInset.bottom))
         let fit = min(area.width / photo.width, area.height / photo.height)
         let fitted = CGSize(width: min(size.width, photo.width * fit),
                             height: min(size.height, photo.height * fit))
@@ -187,8 +204,10 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     private func centerPhoto() {
+        let lift = min(1, max(0, zoomScale - minimumZoomScale))
+        let height = bounds.height - contentInset.top - contentInset.bottom * (1 - lift)
         let center = CGPoint(x: max(bounds.width, contentSize.width) / 2,
-                             y: max(bounds.height - contentInset.top, contentSize.height) / 2)
+                             y: max(height, contentSize.height) / 2)
         if canvas.center != center { canvas.center = center }
     }
 
@@ -212,10 +231,12 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         pull.isEnabled = scale <= minimumZoomScale
         panGestureRecognizer.isEnabled = scale > minimumZoomScale
+        if scale <= minimumZoomScale { setNeedsLayout() }
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerPhoto()
+        if zoomScale == minimumZoomScale && previewBottom != contentInset.bottom { setNeedsLayout() }
         if contentInset.top > 0 { scrollViewDidScroll(self) }
         // Consume horizontal drags even when a zoomed portrait still fits across.
         let enlarged = zoomScale > minimumZoomScale
@@ -1946,6 +1967,58 @@ private enum EditTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+// Reject horizontal movement before recognition so sliders retain their own tracking.
+private struct AdjustmentPan: UIGestureRecognizerRepresentable {
+    let action: (UIPanGestureRecognizer) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var list: UIScrollView?
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            list = nil
+            var view = touch.view
+            while let current = view {
+                if let scroll = current as? UIScrollView,
+                   scroll.contentSize.height + scroll.adjustedContentInset.top +
+                   scroll.adjustedContentInset.bottom > scroll.bounds.height {
+                    list = scroll
+                    break
+                }
+                if current === gesture.view { break }
+                view = current.superview
+            }
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let pan = gesture as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view?.window)
+            guard abs(v.y) > abs(v.x) else { return false }
+            // At the height limit the system list owns scrolling, except
+            // when pulling down from its top. The handle always resizes.
+            guard let list, list.isScrollEnabled else { return true }
+            return v.y > 0 && list.contentOffset.y <= -list.adjustedContentInset.top + 0.5
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let scroll = other.view as? UIScrollView else { return false }
+            return other === scroll.panGestureRecognizer
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+    func handleUIGestureRecognizerAction(_ gesture: UIPanGestureRecognizer, context: Context) {
+        action(gesture)
+    }
+}
+
 struct Review: View {
     let shot: Shot
     let initialURL: URL
@@ -1954,12 +2027,7 @@ struct Review: View {
     @State private var d = DevelopSettings()
     @State private var baseline = DevelopSettings()
     @State private var tab: EditTab = .tone
-    @State private var tone: Tone = .exposure
     @Environment(\.dismiss) private var dismiss
-    private enum Tone: String, CaseIterable {
-        case exposure = "曝光", highlights = "高光", shadows = "阴影", whites = "白色色阶", blacks = "黑色色阶"
-        case contrast = "对比度", saturation = "饱和度"
-    }
     @State private var original: UIImage?
     @State private var rendered: UIImage?
     @State private var before = false
@@ -1968,8 +2036,11 @@ struct Review: View {
     @State private var ready = false
     @State private var entered = false
     @State var collapsed = false
-    @GestureState private var draggingPanel = false
-    @State private var draggedPosition: CGFloat?
+    @State private var scrollPosition = ScrollPosition(edge: .top)
+    @State private var measuredHeight: CGFloat = 360
+    @State private var toneRowHeight: CGFloat = 44
+    @State private var dragStart: CGFloat?
+    @State var listHeight: CGFloat?
     private static let compactHeight: CGFloat = 80
     @State private var message = ""
     @State private var savedURL: URL?
@@ -1983,25 +2054,26 @@ struct Review: View {
         GeometryReader { geo in
             let insets = geo.safeAreaInsets
             let full = geo.size.height + insets.top + insets.bottom
-            let height = min(188, max(110, geo.size.height * 0.23))
-            let expandedHeight = height + 112
-            let distance = expandedHeight - Self.compactHeight
-            let progress = draggedPosition ?? (collapsed ? 1 : 0)
-            let panelHeight = expandedHeight - distance * progress
+            // Leave room below the last visible slider for the display corners.
+            let preferred = tab == .tone ? toneStop(rows: full >= 875 ? 5 : (full >= 800 ? 4 : 3)) : max(220, full * 0.38)
+            let limit = min(measuredHeight, full / 2)
+            let defaultHeight = min(limit, preferred)
+            let requested = collapsed ? Self.compactHeight : (listHeight ?? defaultHeight)
+            let panelHeight = min(limit, max(Self.compactHeight, requested))
+            let progress = min(1, max(0, (140 - panelHeight) / (140 - Self.compactHeight)))
             // Equal side and bottom insets keep the floating glass concentric
             // with the display. The full height already includes the safe area.
             let panelInset: CGFloat = 12
-            let width = geo.size.width - 2 * panelInset
+            let width = max(0, geo.size.width - 2 * panelInset)
             let panelShape = ConcentricRectangle(uniformTopCorners: 28,
                                                   uniformBottomCorners: .concentric)
             ZStack(alignment: .bottom) {
                 Color.black
                 RAWPreview(image: (before ? original : rendered) ?? original, url: initialURL,
-                           top: insets.top) {
+                           top: insets.top, bottom: min(panelHeight, defaultHeight) + panelInset + 8) {
                     floatingControls
                 }
-                .frame(width: geo.size.width, height: max(1, full - panelInset - panelHeight - 8))
-                .frame(maxHeight: .infinity, alignment: .top)
+                .frame(width: geo.size.width, height: full)
                 .opacity(entered ? 1 : 0)
 
                 VStack(spacing: 8) {
@@ -2010,15 +2082,20 @@ struct Review: View {
                             .padding(.horizontal, 14).padding(.vertical, 7)
                             .glassEffect(.regular, in: .capsule)
                     }
-                    panel(height: height, distance: distance, progress: progress)
-                        .frame(width: width, height: expandedHeight, alignment: .top)
+                    panel(progress: progress, height: panelHeight, limit: limit)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(width: width, height: panelHeight, alignment: .top)
                         .contentShape(panelShape)
                         .clipShape(panelShape)
-                        .glassEffect(.regular, in: panelShape)
+                        .glassEffect(.regular.tint(.black.opacity(0.16)), in: panelShape)
+                        .gesture(AdjustmentPan { pan in moveList(pan, from: panelHeight, preferred: defaultHeight, limit: limit) })
+                        .onChange(of: tab) { _, _ in
+                            scrollPosition.scrollTo(edge: .top)
+                            withAnimation(motion) { listHeight = nil }
+                        }
                 }
                 .padding(.bottom, panelInset)
-                .offset(y: entered ? 0 : distance + 100)
+                .offset(y: entered ? 0 : panelHeight + 80)
                 .opacity(entered ? 1 : 0)
             }
             .frame(width: geo.size.width, height: full)
@@ -2087,36 +2164,59 @@ struct Review: View {
         .preferredColorScheme(.dark)
     }
 
-    // One normalized position drives the panel and the photo. Never animate
-    // a gesture reset separately from the snap to the chosen endpoint.
-    private func settlePanel(_ compact: Bool) {
-        let start = draggedPosition ?? (collapsed ? 1.0 : 0.0)
-        let remaining = compact ? 1 - start : start
-        let duration = reduceMotion ? 0.1 : 0.12 + 0.14 * Double(remaining)
-        withAnimation(.timingCurve(0.2, 0.75, 0.28, 1, duration: duration)) {
-            collapsed = compact
-            draggedPosition = nil
+    private func toggleList() {
+        scrollPosition.scrollTo(edge: .top)
+        withAnimation(motion) {
+            collapsed.toggle()
+            listHeight = nil
         }
     }
 
-    private func panelDrag(distance: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .global)
-            .updating($draggingPanel) { _, active, _ in active = true }
-            .onChanged { value in
-                let position = (collapsed ? 1.0 : 0.0) + value.translation.height / distance
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) { draggedPosition = min(1, max(0, position)) }
-            }
-            .onEnded { value in
-                let position = draggedPosition ?? (collapsed ? 1 : 0)
-                let velocity = value.velocity.height
-                let flick = abs(velocity) > 550 && abs(value.translation.height) > 12
-                settlePanel(flick ? velocity > 0 : position >= 0.5)
-            }
+    private func toneStop(rows: Int) -> CGFloat {
+        106 + CGFloat(rows) * (toneRowHeight + 6)
     }
 
-    private func panel(height: CGFloat, distance: CGFloat, progress: CGFloat) -> some View {
+    private func moveList(_ pan: UIPanGestureRecognizer, from visible: CGFloat, preferred: CGFloat, limit: CGFloat) {
+        let window = pan.view?.window
+        switch pan.state {
+        case .began, .changed:
+            let start = dragStart ?? visible
+            let next = start - pan.translation(in: window).y
+            var tx = Transaction(animation: nil)
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                dragStart = start
+                collapsed = false
+                listHeight = min(limit, max(Self.compactHeight, next))
+                if next > limit || start >= limit {
+                    scrollPosition.scrollTo(y: max(0, next - limit))
+                }
+            }
+        case .ended, .cancelled, .failed:
+            let velocity = pan.state == .ended ? pan.velocity(in: window).y : 0
+            let projected = (listHeight ?? visible) - min(260, max(-260, velocity * 0.16))
+            let target: CGFloat
+            if projected < 145 {
+                target = Self.compactHeight
+            } else if projected >= limit {
+                target = limit
+            } else if tab == .tone {
+                let stops = (1...7).map { min(limit, toneStop(rows: $0)) } + [limit]
+                target = stops.min { abs($0 - projected) < abs($1 - projected) } ?? preferred
+            } else {
+                target = abs(projected - preferred) < 28 ? preferred : min(limit, max(180, projected))
+            }
+            withAnimation(.timingCurve(0.2, 0.75, 0.28, 1, duration: reduceMotion ? 0.1 : 0.24)) {
+                dragStart = nil
+                if target < limit { scrollPosition.scrollTo(edge: .top) }
+                collapsed = target == Self.compactHeight
+                listHeight = collapsed ? nil : target
+            }
+        default: break
+        }
+    }
+
+    private func panel(progress: CGFloat, height: CGFloat, limit: CGFloat) -> some View {
         VStack(spacing: 10) {
             HStack {
                 Button(before ? "查看调整" : "查看原片") { before.toggle() }
@@ -2133,15 +2233,17 @@ struct Review: View {
                     .frame(width: 42, height: 5)
                     .frame(width: 112, height: 48)
                     .contentShape(Rectangle())
-                    .gesture(panelDrag(distance: distance))
-                    .onTapGesture { settlePanel(!collapsed) }
-                    .onChange(of: draggingPanel) { _, active in
-                        if !active && draggedPosition != nil { settlePanel(collapsed) }
-                    }
+                    .onTapGesture { toggleList() }
                     .accessibilityElement()
                     .accessibilityLabel(collapsed ? "展开调节面板" : "收起调节面板")
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { settlePanel(!collapsed) }
+                    .accessibilityAction { toggleList() }
+                    .accessibilityAdjustableAction { direction in
+                        withAnimation(motion) {
+                            collapsed = direction == .decrement
+                            listHeight = collapsed ? nil : limit
+                        }
+                    }
             }
             .offset(y: 7 * progress)
             VStack(spacing: 10) {
@@ -2150,19 +2252,26 @@ struct Review: View {
                 }
                 .pickerStyle(.segmented)
                 ScrollView {
-                    VStack(spacing: 15) {
+                    VStack(spacing: tab == .tone ? 6 : 14) {
                         if missingRecipe {
                             Text("旧版 DNG 没有配方，按全幅默认参数冲洗。").font(.caption)
                         }
                         adjustments
-                    }.padding(.vertical, 4)
+                    }
+                    .padding(.vertical, 6)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { content in
+                        guard content > 0 else { return }
+                        withAnimation(motion) { measuredHeight = content + 106 }
+                    }
                 }
-                .frame(height: height)
-                .id(tab)
-                .scrollIndicators(.hidden)
+                .accessibilityIdentifier("rawAdjustments")
+                .scrollPosition($scrollPosition)
+                .scrollDisabled(height < limit || measuredHeight <= limit || dragStart != nil)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: max(1, height - 106))
             }
             .opacity(min(1, (1 - progress) * 2))
-            .allowsHitTesting(!collapsed && !draggingPanel)
+            .allowsHitTesting(!collapsed)
             .accessibilityHidden(collapsed)
         }
         .padding(.horizontal, 18).padding(.vertical, 7)
@@ -2172,57 +2281,36 @@ struct Review: View {
         Binding(get: { value.wrappedValue ?? 0 }, set: { value.wrappedValue = $0 })
     }
 
-    private var toneValue: Binding<Float> {
-        switch tone {
-        case .exposure: $d.exposure
-        case .highlights: optionalTone($d.highlightEV)
-        case .shadows: optionalTone($d.shadowEV)
-        case .whites: optionalTone($d.whiteEV)
-        case .blacks: optionalTone($d.blackEV)
-        case .contrast: $d.contrast
-        case .saturation: $d.saturation
-        }
-    }
-
-    private var toneControls: some View {
-        let range: ClosedRange<Float> = tone == .exposure ? -3...3 : (tone == .saturation ? 0...2 : -1...1)
-        let value = toneValue
-        let ev = tone != .contrast && tone != .saturation
-        return VStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Tone.allCases, id: \.self) { item in
-                        Button(item.rawValue) { tone = item }
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(item == tone ? .black : .white)
-                            .padding(.horizontal, 11).padding(.vertical, 7)
-                            .background(item == tone ? Color.yellow : .white.opacity(0.1), in: Capsule())
-                            .accessibilityAddTraits(item == tone ? .isSelected : [])
-                    }
-                }.buttonStyle(.plain)
-            }
-            HStack {
-                Text(tone.rawValue)
-                Spacer()
+    private func toneRow(_ title: String, _ value: Binding<Float>,
+                         range: ClosedRange<Float> = -1...1, ev: Bool = true) -> some View {
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.medium))
                 Text(ev ? String(format: "%+.2f EV", value.wrappedValue) :
-                     String(format: "%+.0f", value.wrappedValue * 100)).monospacedDigit()
-            }.font(.subheadline)
-            HStack(spacing: 8) {
-                Button { value.wrappedValue = max(range.lowerBound, value.wrappedValue - 0.01) } label: {
-                    Image(systemName: "minus").frame(width: 32, height: 36)
-                }.accessibilityLabel("降低" + tone.rawValue)
-                Slider(value: value, in: range, step: 0.01).accessibilityLabel(tone.rawValue)
-                Button { value.wrappedValue = min(range.upperBound, value.wrappedValue + 0.01) } label: {
-                    Image(systemName: "plus").frame(width: 32, height: 36)
-                }.accessibilityLabel("提高" + tone.rawValue)
-            }.buttonStyle(.borderless)
-        }
+                     String(format: "%+.0f", value.wrappedValue * 100))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }.frame(minWidth: 74, alignment: .leading)
+            Button { value.wrappedValue = max(range.lowerBound, value.wrappedValue - 0.01) } label: {
+                Image(systemName: "minus").frame(width: 34, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("降低" + title)
+            Slider(value: value, in: range, step: 0.01).accessibilityLabel(title)
+            Button { value.wrappedValue = min(range.upperBound, value.wrappedValue + 0.01) } label: {
+                Image(systemName: "plus").frame(width: 34, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("提高" + title)
+        }.buttonStyle(.borderless)
     }
 
     @ViewBuilder private var adjustments: some View {
         switch tab {
         case .tone:
-            toneControls
+            toneRow("曝光", $d.exposure, range: -3...3)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { toneRowHeight = $0 }
+            toneRow("高光", optionalTone($d.highlightEV))
+            toneRow("阴影", optionalTone($d.shadowEV))
+            toneRow("白色色阶", optionalTone($d.whiteEV))
+            toneRow("黑色色阶", optionalTone($d.blackEV))
+            toneRow("对比度", $d.contrast, ev: false)
+            toneRow("饱和度", $d.saturation, range: 0...2, ev: false)
             HStack {
                 Text("影像风格").font(.subheadline)
                 Spacer()
