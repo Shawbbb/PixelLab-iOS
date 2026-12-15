@@ -1968,7 +1968,9 @@ struct Review: View {
     @State private var ready = false
     @State private var entered = false
     @State var collapsed = false
-    @GestureState(resetTransaction: Transaction(animation: .easeInOut(duration: 0.26))) private var pull: CGFloat = 0
+    @GestureState private var draggingPanel = false
+    @State private var draggedPosition: CGFloat?
+    private static let compactHeight: CGFloat = 80
     @State private var message = ""
     @State private var savedURL: URL?
     @State private var savedSettings: DevelopSettings?
@@ -1982,19 +1984,20 @@ struct Review: View {
             let insets = geo.safeAreaInsets
             let full = geo.size.height + insets.top + insets.bottom
             let height = min(188, max(110, geo.size.height * 0.23))
-            let distance = height + 58
-            let offset = min(distance, max(0, (collapsed ? distance : 0) + pull))
-            let progress = offset / distance
-            let bottom = max(8, insets.bottom)
-            let panelHeight = height + 112 - offset
-            let width = geo.size.width - 24
+            let expandedHeight = height + 112
+            let distance = expandedHeight - Self.compactHeight
+            let progress = draggedPosition ?? (collapsed ? 1 : 0)
+            let panelHeight = expandedHeight - distance * progress
+            let width = geo.size.width
+            let panelShape = ConcentricRectangle(uniformTopCorners: 28,
+                                                  uniformBottomCorners: .concentric(minimum: 27))
             ZStack(alignment: .bottom) {
                 Color.black
                 RAWPreview(image: (before ? original : rendered) ?? original, url: initialURL,
                            top: insets.top) {
                     floatingControls
                 }
-                .frame(width: geo.size.width, height: max(1, full - bottom - panelHeight - 8))
+                .frame(width: geo.size.width, height: max(1, full - panelHeight - 8))
                 .frame(maxHeight: .infinity, alignment: .top)
                 .opacity(entered ? 1 : 0)
 
@@ -2005,13 +2008,12 @@ struct Review: View {
                             .glassEffect(.regular, in: .capsule)
                     }
                     panel(height: height, distance: distance, progress: progress)
-                        .frame(width: width, height: height + 112, alignment: .top)
-                        .frame(width: width - (width - 112) * progress, height: panelHeight, alignment: .top)
-                        .contentShape(.rect(cornerRadius: 28))
-                        .clipShape(.rect(cornerRadius: 28))
-                        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+                        .frame(width: width, height: expandedHeight, alignment: .top)
+                        .frame(width: width, height: panelHeight, alignment: .top)
+                        .contentShape(panelShape)
+                        .clipShape(panelShape)
+                        .glassEffect(.regular, in: panelShape)
                 }
-                .padding(.bottom, bottom)
                 .offset(y: entered ? 0 : distance + 100)
                 .opacity(entered ? 1 : 0)
             }
@@ -2022,6 +2024,7 @@ struct Review: View {
         .tint(.yellow)
         .disabled(saving)
         .toolbar(.hidden, for: .navigationBar, .bottomBar)
+        .persistentSystemOverlays(.hidden)
         .navigationBarBackButtonHidden()
         .task {
             guard !ready else { return }
@@ -2080,6 +2083,35 @@ struct Review: View {
         .preferredColorScheme(.dark)
     }
 
+    // One normalized position drives the panel and the photo. Never animate
+    // a gesture reset separately from the snap to the chosen endpoint.
+    private func settlePanel(_ compact: Bool) {
+        let start = draggedPosition ?? (collapsed ? 1.0 : 0.0)
+        let remaining = compact ? 1 - start : start
+        let duration = reduceMotion ? 0.1 : 0.12 + 0.14 * Double(remaining)
+        withAnimation(.timingCurve(0.2, 0.75, 0.28, 1, duration: duration)) {
+            collapsed = compact
+            draggedPosition = nil
+        }
+    }
+
+    private func panelDrag(distance: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .updating($draggingPanel) { _, active, _ in active = true }
+            .onChanged { value in
+                let position = (collapsed ? 1.0 : 0.0) + value.translation.height / distance
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { draggedPosition = min(1, max(0, position)) }
+            }
+            .onEnded { value in
+                let position = draggedPosition ?? (collapsed ? 1 : 0)
+                let velocity = value.velocity.height
+                let flick = abs(velocity) > 550 && abs(value.translation.height) > 12
+                settlePanel(flick ? velocity > 0 : position >= 0.5)
+            }
+    }
+
     private func panel(height: CGFloat, distance: CGFloat, progress: CGFloat) -> some View {
         VStack(spacing: 10) {
             HStack {
@@ -2091,26 +2123,23 @@ struct Review: View {
             }
             .font(.subheadline.weight(.medium)).buttonStyle(.borderless)
             .frame(height: 40)
-            .opacity(max(0, 1 - progress * 2))
-            .accessibilityHidden(collapsed)
             .overlay {
                 Capsule()
                     .fill(.white.opacity(0.56))
                     .frame(width: 42, height: 5)
                     .frame(width: 112, height: 48)
                     .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                        .updating($pull) { value, state, _ in state = value.translation.height }
-                        .onEnded { value in
-                            let projected = (collapsed ? distance : 0) + value.predictedEndTranslation.height
-                            withAnimation(motion) { collapsed = projected > distance / 2 }
-                        })
-                    .onTapGesture { withAnimation(motion) { collapsed.toggle() } }
+                    .gesture(panelDrag(distance: distance))
+                    .onTapGesture { settlePanel(!collapsed) }
+                    .onChange(of: draggingPanel) { _, active in
+                        if !active && draggedPosition != nil { settlePanel(collapsed) }
+                    }
                     .accessibilityElement()
                     .accessibilityLabel(collapsed ? "展开调节面板" : "收起调节面板")
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { withAnimation(motion) { collapsed.toggle() } }
+                    .accessibilityAction { settlePanel(!collapsed) }
             }
+            .offset(y: 7 * progress)
             VStack(spacing: 10) {
                 Picker("分组", selection: $tab) {
                     ForEach(EditTab.allCases) { Text($0.rawValue).tag($0) }
@@ -2128,11 +2157,11 @@ struct Review: View {
                 .id(tab)
                 .scrollIndicators(.hidden)
             }
-            .opacity(1 - progress)
-            .allowsHitTesting(!collapsed)
+            .opacity(min(1, (1 - progress) * 2))
+            .allowsHitTesting(!collapsed && !draggingPanel)
             .accessibilityHidden(collapsed)
         }
-        .padding(.horizontal, 18).padding(.vertical, 7)
+        .padding(.horizontal, 24).padding(.vertical, 7)
     }
 
     private func optionalTone(_ value: Binding<Float?>) -> Binding<Float> {
