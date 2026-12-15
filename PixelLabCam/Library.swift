@@ -12,22 +12,14 @@ extension Look {
 
 // Keep pan/zoom on UIKit's scrolling path. Only a one-finger pull at fit
 // scale sends interactive dismissal progress back to the SwiftUI pager.
-private struct ZoomPhoto: UIViewRepresentable, Animatable {
+private struct ZoomPhoto: UIViewRepresentable {
     let image: UIImage
     let url: URL
-    var viewport: CGSize? = nil
-    var hdrAmount: CGFloat = 1
-    var onPull: ((CGSize, Bool) -> Void)? = nil
-
-    var animatableData: CGFloat {
-        get { hdrAmount }
-        set { hdrAmount = newValue }
-    }
 
     func makeUIView(context: Context) -> PhotoScrollView { PhotoScrollView() }
 
     func updateUIView(_ view: PhotoScrollView, context: Context) {
-        view.configure(image, url: url, viewport: viewport, hdrAmount: hdrAmount, onPull: onPull)
+        view.configure(image, url: url, viewport: nil, hdrAmount: 1, onPull: nil)
     }
 }
 
@@ -40,9 +32,11 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     private var lastSize = CGSize.zero
     private var onPull: ((CGSize, Bool) -> Void)?
     private lazy var pull = UIPanGestureRecognizer(target: self, action: #selector(pulling))
-    var canPull: Bool {
-        onPull != nil && zoomScale == minimumZoomScale && !isZooming && !isZoomBouncing
+    var atRest: Bool {
+        zoomScale == minimumZoomScale && !isZooming && !isZoomBouncing &&
+        !isDecelerating && !isZoomAnimating
     }
+    var canPull: Bool { onPull != nil && atRest }
 
     init() {
         super.init(frame: .zero)
@@ -51,6 +45,7 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
         contentInsetAdjustmentBehavior = .never
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
+        delaysContentTouches = false
         addSubview(canvas)
         base.preferredImageDynamicRange = .standard
         hdr.preferredImageDynamicRange = .high
@@ -72,10 +67,14 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     func configure(_ image: UIImage, url: URL, viewport: CGSize?, hdrAmount: CGFloat,
                    onPull: ((CGSize, Bool) -> Void)?) {
         self.onPull = onPull
-        if self.url != url || self.viewport != viewport {
+        if self.url != url {
             self.url = url
-            self.viewport = viewport
             setZoomScale(1, animated: false)
+            pull.isEnabled = true
+            lastSize = .zero
+        }
+        if self.viewport != viewport {
+            self.viewport = viewport
             lastSize = .zero
         }
         if hdr.image !== image {
@@ -105,11 +104,21 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     private func centerPhoto() {
-        canvas.center = CGPoint(x: max(bounds.width, contentSize.width) / 2,
-                                y: max(bounds.height, contentSize.height) / 2)
+        let center = CGPoint(x: max(bounds.width, contentSize.width) / 2,
+                             y: max(bounds.height, contentSize.height) / 2)
+        if canvas.center != center { canvas.center = center }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        // A pinch ending with one finger still down must never turn into a pull.
+        pull.isEnabled = false
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        pull.isEnabled = scale == minimumZoomScale
+    }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerPhoto()
@@ -123,7 +132,7 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
             let v = pull.velocity(in: window)
             return canPull && v.y > abs(v.x) * 1.25
         }
-        if gesture === panGestureRecognizer && zoomScale == minimumZoomScale && !isZooming {
+        if gesture === panGestureRecognizer && atRest && gesture.numberOfTouches < 2 {
             return false
         }
         return super.gestureRecognizerShouldBegin(gesture)
@@ -134,7 +143,10 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
             setZoomScale(minimumZoomScale, animated: true)
         } else {
             let p = tap.location(in: canvas)
-            let w = bounds.width / 2, h = bounds.height / 2
+            guard canvas.bounds.contains(p) else { return }
+            let scale = min(maximumZoomScale, max(2, bounds.width / canvas.bounds.width,
+                                                   bounds.height / canvas.bounds.height))
+            let w = bounds.width / scale, h = bounds.height / scale
             zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: true)
         }
     }
@@ -537,7 +549,7 @@ struct PhotoLibrary: View {
                         .overlayPreferenceValue(GridAnchor.self) { anchor in
                             if let shot = gridShot {
                                 GeometryReader { proxy in
-                                    GridReviewPager(shots: shots, source: $gridSource, current: shot,
+                                    GridReviewPager(shots: shots, source: $gridSource, current: shot, hasRaw: shot.hasRaw,
                                                     target: anchor.map { proxy[$0].offsetBy(
                                                         dx: proxy.frame(in: .global).minX,
                                                         dy: proxy.frame(in: .global).minY)
@@ -778,6 +790,7 @@ private struct GridReviewPager: View {
     let shots: [Shot]
     @Binding var source: URL?
     let current: Shot
+    let hasRaw: Bool
     let target: CGRect
     let expanded: Bool
     let close: () -> Void
@@ -786,31 +799,33 @@ private struct GridReviewPager: View {
     @State private var store = GridPhotoStore()
     @State private var revealed = false
 
+    private var pages: [PhotoPages.Page] {
+        guard let i = shots.firstIndex(where: { $0.id == current.id }) else { return [] }
+        return shots[max(0, i - 1)...min(shots.count - 1, i + 1)].map { shot in
+            let url = shot.displayURL
+            return PhotoPages.Page(id: shot.id, url: url,
+                                   image: store.images[url] ?? HDRLoader.cachedThumbnail(url))
+        }
+    }
+
     var body: some View {
         let progress = min(1, drag.height / 240)
         let opacity = expanded ? 1 - progress : 0
         ZStack {
             // Only the transparent pager travels. The black scrim stays screen-sized.
             Color.black.ignoresSafeArea().opacity(opacity)
-            TabView(selection: Binding(get: { current.id }, set: { if expanded { source = $0 } })) {
-                ForEach(shots) { shot in
-                    SingleHDRPhotoPage(shot: shot, onEditRaw: { edit(shot) },
-                                       target: target, expanded: expanded,
-                                       prepared: store.images[shot.displayURL],
-                                       hdrAmount: revealed && expanded ? 1 - progress : 0,
-                                       controlsOpacity: max(0, opacity * 4 - 3),
-                                       onPull: { translation, finish in
-                                           guard expanded, shot.id == current.id else { return }
-                                           if translation == .zero {
-                                               withAnimation(.smooth(duration: 0.29)) { drag = .zero }
-                                               if finish { close() }
-                                           } else { drag = translation }
-                                       })
-                        .opacity(expanded || current.id == shot.id ? 1 : 0)
-                        .tag(shot.id)
-                }
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            SingleHDRPhotoPage(shot: current, hasRaw: hasRaw, onEditRaw: { edit(current) },
+                               target: target, expanded: expanded,
+                               pages: pages, onPage: { if expanded { source = $0 } },
+                               hdrAmount: revealed && expanded ? 1 - progress : 0,
+                               controlsOpacity: max(0, opacity * 4 - 3),
+                               onPull: { translation, finish in
+                                   guard expanded else { return }
+                                   if translation == .zero {
+                                       withAnimation(.smooth(duration: 0.29)) { drag = .zero }
+                                       if finish { close() }
+                                   } else { drag = translation }
+                               })
             .scaleEffect(expanded ? 1 - 0.2 * progress : 1)
             .offset(expanded ? drag : .zero)
         }
@@ -823,24 +838,147 @@ private struct GridReviewPager: View {
     }
 }
 
+// The paging scroll view only handles horizontal swipes at fit scale.
+// Keep the actual zoom views alive as they move between neighbouring slots.
+struct PhotoPages: UIViewRepresentable, Animatable {
+    struct Page {
+        let id: URL
+        let url: URL
+        let image: UIImage?
+    }
+    let pages: [Page]
+    let current: URL
+    let viewport: CGSize
+    var hdrAmount: CGFloat
+    let onPage: (URL) -> Void
+    let onPull: (CGSize, Bool) -> Void
+
+    var animatableData: CGFloat {
+        get { hdrAmount }
+        set { hdrAmount = newValue }
+    }
+
+    func makeUIView(context: Context) -> Pager { Pager() }
+    func updateUIView(_ view: Pager, context: Context) { view.update(self) }
+
+    final class Pager: UIScrollView, UIScrollViewDelegate {
+        private var views: [URL: PhotoScrollView] = [:]
+        private var ids: [URL] = []
+        private var active: URL?
+        private var onPage: ((URL) -> Void)?
+        private var lastSize = CGSize.zero
+
+        init() {
+            super.init(frame: .zero)
+            delegate = self
+            isPagingEnabled = true
+            showsHorizontalScrollIndicator = false
+            contentInsetAdjustmentBehavior = .never
+            panGestureRecognizer.maximumNumberOfTouches = 1
+            delaysContentTouches = false
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            if gesture === panGestureRecognizer {
+                let v = panGestureRecognizer.velocity(in: self)
+                guard abs(v.x) > abs(v.y), let active,
+                      views[active]?.atRest == true else { return false }
+            }
+            return super.gestureRecognizerShouldBegin(gesture)
+        }
+
+        func update(_ model: PhotoPages) {
+            onPage = model.onPage
+            let next = model.pages.map(\.id)
+            if ids != next || active != model.current {
+                for id in ids where !next.contains(id) {
+                    views.removeValue(forKey: id)?.removeFromSuperview()
+                }
+                ids = next
+                active = model.current
+                lastSize = .zero
+                setNeedsLayout()
+            }
+            for page in model.pages {
+                guard let image = page.image else { continue }
+                let view: PhotoScrollView
+                if let existing = views[page.id] {
+                    view = existing
+                } else {
+                    view = PhotoScrollView()
+                    views[page.id] = view
+                    addSubview(view)
+                    lastSize = .zero
+                    setNeedsLayout()
+                }
+                let selected = page.id == active
+                if view.isUserInteractionEnabled != selected {
+                    view.isUserInteractionEnabled = selected
+                    view.accessibilityElementsHidden = !selected
+                }
+                view.configure(image, url: page.url, viewport: model.viewport,
+                               hdrAmount: selected ? model.hdrAmount : 1,
+                               onPull: selected ? model.onPull : nil)
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let size = bounds.size
+            guard lastSize != size, size.width > 0, size.height > 0, let active,
+                  let slot = ids.firstIndex(of: active) else { return }
+            lastSize = size
+            contentSize = CGSize(width: size.width * CGFloat(ids.count), height: size.height)
+            for (i, id) in ids.enumerated() {
+                views[id]?.frame = CGRect(x: CGFloat(i) * size.width, y: 0,
+                                          width: size.width, height: size.height)
+            }
+            if !isDragging && !isDecelerating {
+                contentOffset = CGPoint(x: CGFloat(slot) * size.width, y: 0)
+            }
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { settle() }
+        }
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
+
+        private func settle() {
+            guard bounds.width > 0 else { return }
+            let index = Int((contentOffset.x / bounds.width).rounded())
+            if ids.indices.contains(index), ids[index] != active { onPage?(ids[index]) }
+        }
+    }
+}
+
 private struct SingleHDRPhotoPage: View {
     let shot: Shot
+    let hasRaw: Bool
     let onEditRaw: () -> Void
     let target: CGRect
     let expanded: Bool
-    let prepared: UIImage?
+    let pages: [PhotoPages.Page]
+    let onPage: (URL) -> Void
     let hdrAmount: CGFloat
     let controlsOpacity: CGFloat
-    @State private var activeVersionURL: URL?
+    @State private var selection: (shot: URL, url: URL)?
     @State private var version: (url: URL, image: UIImage)?
     let onPull: (CGSize, Bool) -> Void
 
     private var versions: [ShotVersion] {
         shot.versions.isEmpty ? [ShotVersion(url: shot.id, label: "原片", order: 1)] : shot.versions
     }
-    private var currentURL: URL { activeVersionURL ?? shot.displayURL }
-    private var hdrImage: UIImage? {
-        currentURL == shot.displayURL ? prepared : (version?.url == currentURL ? version?.image : nil)
+    private var currentURL: URL {
+        if let selection, selection.shot == shot.id { return selection.url }
+        return shot.displayURL
+    }
+
+    private var visiblePages: [PhotoPages.Page] {
+        guard currentURL != shot.displayURL else { return pages }
+        let image = version?.url == currentURL ? version?.image : HDRLoader.cachedThumbnail(currentURL)
+        return pages.map { $0.id == shot.id ? .init(id: shot.id, url: currentURL, image: image) : $0 }
     }
 
     var body: some View {
@@ -852,7 +990,7 @@ private struct SingleHDRPhotoPage: View {
                             let sel = v.url == currentURL
                             Button {
                                 PLHaptics.selection()
-                                activeVersionURL = v.url
+                                selection = (shot.id, v.url)
                             } label: {
                                 Text(v.label)
                                     .font(.system(size: 12, weight: sel ? .bold : .medium, design: .rounded))
@@ -871,11 +1009,11 @@ private struct SingleHDRPhotoPage: View {
             Color.clear
                 .overlay {
                     GeometryReader { geo in
-                        if let image = hdrImage ?? HDRLoader.cachedThumbnail(currentURL) {
+                        if visiblePages.contains(where: { $0.id == shot.id && $0.image != nil }) {
                             let area = geo.frame(in: .global)
                             let full = expanded || target.isEmpty
-                            ZoomPhoto(image: image, url: currentURL, viewport: geo.size,
-                                      hdrAmount: hdrAmount, onPull: onPull)
+                            PhotoPages(pages: visiblePages, current: shot.id, viewport: geo.size,
+                                       hdrAmount: hdrAmount, onPage: onPage, onPull: onPull)
                                 .frame(width: full ? geo.size.width : target.width,
                                        height: full ? geo.size.height : target.height)
                                 .position(x: full ? geo.size.width / 2 : target.midX - area.minX,
@@ -887,7 +1025,7 @@ private struct SingleHDRPhotoPage: View {
                 }
 
             Group {
-                if shot.hasRaw {
+                if hasRaw {
                     Button("再次冲洗 RAW") { onEditRaw() }
                         .font(.subheadline.weight(.semibold))
                         .buttonStyle(.glassProminent)

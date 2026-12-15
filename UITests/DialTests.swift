@@ -237,3 +237,36 @@ extension DialTests {
         XCTAssertTrue(app.buttons["library"].isHittable)
     }
 }
+
+extension DialTests {
+    func testPhotoGestures() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-galleryStyle", "grid", "-hasCompletedOnboarding", "YES"]
+        app.launch()
+        app.buttons["library"].tap()
+        let tile = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'shot-PL_'")).firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        tile.tap()
+        let back = app.buttons["返回照片与冲洗"]
+        XCTAssertTrue(back.waitForExistence(timeout: 4))
+        let title = app.navigationBars.firstMatch.identifier
+        let center = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.45))
+        let down = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.78))
+        let left = app.coordinate(withNormalizedOffset: .init(dx: 0.12, dy: 0.45))
+        center.doubleTap()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 2
+        measure(metrics: [XCTHitchMetric(application: app)], options: options) {
+            center.press(forDuration: 0.05, thenDragTo: down, withVelocity: 650, thenHoldForDuration: 0.05)
+            center.press(forDuration: 0.05, thenDragTo: left, withVelocity: 600, thenHoldForDuration: 0.05)
+        }
+        XCTAssertTrue(back.isHittable)
+        XCTAssertEqual(app.navigationBars.firstMatch.identifier, title)
+        center.doubleTap()
+        app.swipeLeft()
+        XCTAssertNotEqual(app.navigationBars.firstMatch.identifier, title)
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(tile.waitForExistence(timeout: 3))
+    }
+}

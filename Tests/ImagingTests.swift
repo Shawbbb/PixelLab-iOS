@@ -34,6 +34,46 @@ final class ImagingTests: XCTestCase {
         XCTAssertFalse(scroll.canPull)
     }
 
+    @MainActor
+    func testPhotoPaging() throws {
+        let pager = PhotoPages.Pager()
+        let size = CGSize(width: 390, height: 700)
+        pager.frame = CGRect(origin: .zero, size: size)
+        let image = UIGraphicsImageRenderer(size: size).image { _ in }
+        let pages = (0..<4).map { index in
+            let url = URL(fileURLWithPath: "/page-\(index).jpg")
+            return PhotoPages.Page(id: url, url: url, image: image)
+        }
+        var selected = pages[1].id
+        func update(_ range: Range<Int>) {
+            pager.update(PhotoPages(pages: Array(pages[range]), current: selected,
+                                    viewport: size, hdrAmount: 1, onPage: { selected = $0 },
+                                    onPull: { _, _ in }))
+            pager.layoutIfNeeded()
+        }
+        update(0..<3)
+        XCTAssertEqual(pager.contentOffset.x, size.width)
+        let views = pager.subviews.compactMap { $0 as? PhotoScrollView }
+        XCTAssertEqual(views.count, 3)
+        let active = try XCTUnwrap(views.first(where: { $0.isUserInteractionEnabled }))
+        active.layoutIfNeeded()
+        active.setZoomScale(3, animated: false)
+        XCTAssertFalse(active.atRest)
+        update(0..<3)
+        XCTAssertEqual(active.zoomScale, 3)
+        active.setZoomScale(1, animated: false)
+        XCTAssertTrue(active.atRest)
+        let next = try XCTUnwrap(views.first(where: { $0.frame.minX == size.width * 2 }))
+        pager.contentOffset.x = size.width * 2
+        pager.scrollViewDidEndDecelerating(pager)
+        XCTAssertEqual(selected, pages[2].id)
+        update(1..<4)
+        XCTAssertEqual(pager.contentOffset.x, size.width)
+        XCTAssertTrue(next.isUserInteractionEnabled)
+        XCTAssertTrue(next.superview === pager)
+        XCTAssertEqual(next.frame.minX, pager.contentOffset.x)
+    }
+
     func testProLensSelection() {
         let pro = Lens.rearChoices(ultraWide: true, tele3x: true)
         XCTAssertEqual(pro.map(\.label), ["0.5×", "1×", "2×", "3×"])
@@ -458,5 +498,50 @@ extension ImagingTests {
             XCTAssertFalse(Developer.hasGainMap(sdr))
             XCTAssertEqual(CIImage(data: sdr)?.extent, rect)
         }
+    }
+}
+
+@MainActor private final class PhotoMotionProbe: NSObject {
+    let view: PhotoScrollView
+    var stamps: [Double] = []
+    init(_ view: PhotoScrollView) { self.view = view }
+
+    @objc func step(_ link: CADisplayLink) {
+        stamps.append(link.timestamp)
+        let phase = (link.timestamp - stamps[0]) * .pi
+        view.zoomScale = 2.5 - 1.5 * cos(phase)
+        let size = view.contentSize
+        view.contentOffset = CGPoint(x: max(0, size.width - view.bounds.width) * (0.5 + 0.45 * sin(phase)),
+                                     y: max(0, size.height - view.bounds.height) * (0.5 + 0.45 * sin(2 * phase)))
+    }
+}
+
+extension ImagingTests {
+    @MainActor
+    func testPhotoMotion() async throws {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+              let shot = Shot.list().first, let image = HDRLoader.loadHDR(from: shot.displayURL)
+        else { throw XCTSkip("Needs a photo and visible app window") }
+        let pager = PhotoPages.Pager()
+        pager.frame = window.bounds
+        pager.backgroundColor = .black
+        window.addSubview(pager)
+        defer { pager.removeFromSuperview() }
+        let page = PhotoPages.Page(id: shot.id, url: shot.displayURL, image: image)
+        pager.update(PhotoPages(pages: [page], current: shot.id, viewport: pager.bounds.size,
+                                hdrAmount: 1, onPage: { _ in }, onPull: { _, _ in }))
+        pager.layoutIfNeeded()
+        let view = try XCTUnwrap(pager.subviews.compactMap { $0 as? PhotoScrollView }.first)
+        let probe = PhotoMotionProbe(view)
+        let link = CADisplayLink(target: probe, selector: #selector(PhotoMotionProbe.step))
+        defer { link.invalidate() }
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        try await Task.sleep(for: .seconds(4))
+        link.invalidate()
+        let times = Array(probe.stamps.dropFirst(10))
+        guard times.count > 2 else { return XCTFail("Missing frame samples") }
+        let dt = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }.sorted()
+        print("PhotoMotion ticks=\(dt.count) p50=\(dt[dt.count/2]) p95=\(dt[dt.count*95/100]) over25ms=\(dt.filter { $0 > 25 }.count)")
     }
 }

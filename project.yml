@@ -25,11 +25,12 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.shaw.pixellab
         DEVELOPMENT_TEAM: ZF32KG88JP
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "1.8.1"
-        CURRENT_PROJECT_VERSION: "10"
+        MARKETING_VERSION: "1.8.2"
+        CURRENT_PROJECT_VERSION: "11"
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: PixelLab
+        INFOPLIST_FILE: PixelLab-Info.plist
         INFOPLIST_KEY_NSCameraUsageDescription: "PixelLab 需要使用相机拍摄照片"
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "PixelLab 需要把照片存入相册"
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "PixelLab 需要访问相册以保存照片"
@@ -60,8 +61,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.shaw.pixellab.widgets
         DEVELOPMENT_TEAM: ZF32KG88JP
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "1.8.1"
-        CURRENT_PROJECT_VERSION: "10"
+        MARKETING_VERSION: "1.8.2"
+        CURRENT_PROJECT_VERSION: "11"
         TARGETED_DEVICE_FAMILY: "1"
         SKIP_INSTALL: YES
   PixelLabCapture:
@@ -89,8 +90,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.shaw.pixellab.capture
         DEVELOPMENT_TEAM: ZF32KG88JP
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "1.8.1"
-        CURRENT_PROJECT_VERSION: "10"
+        MARKETING_VERSION: "1.8.2"
+        CURRENT_PROJECT_VERSION: "11"
         TARGETED_DEVICE_FAMILY: "1"
         SKIP_INSTALL: YES
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) APP_EXTENSION"
