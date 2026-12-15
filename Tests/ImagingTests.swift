@@ -1,10 +1,39 @@
 import XCTest
+import UIKit
 import AVFoundation
 import simd
 import CoreImage
 @testable import PixelLab
 
 final class ImagingTests: XCTestCase {
+    @MainActor
+    func testPhotoScrollZoomAndDismissal() throws {
+        let scroll = PhotoScrollView()
+        scroll.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 400)).image { _ in }
+        let url = URL(fileURLWithPath: "/sample.jpg")
+        scroll.configure(image, url: url, viewport: nil, hdrAmount: 1, onPull: { _, _ in })
+        scroll.layoutIfNeeded()
+        XCTAssertTrue(scroll.canPull)
+        XCTAssertEqual(scroll.contentSize.width, 390, accuracy: 1)
+        XCTAssertEqual(scroll.contentSize.height, 260, accuracy: 1)
+        scroll.setZoomScale(3, animated: false)
+        XCTAssertFalse(scroll.canPull)
+        XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+        scroll.contentOffset = CGPoint(x: 100, y: 50)
+        scroll.layoutIfNeeded()
+        scroll.configure(image, url: url, viewport: nil, hdrAmount: 0.8, onPull: { _, _ in })
+        XCTAssertEqual(scroll.zoomScale, 3)
+        XCTAssertEqual(scroll.contentOffset, CGPoint(x: 100, y: 50))
+        scroll.configure(image, url: url.appendingPathExtension("new"), viewport: nil,
+                         hdrAmount: 1, onPull: { _, _ in })
+        XCTAssertEqual(scroll.zoomScale, 1)
+        XCTAssertEqual(scroll.contentOffset, .zero)
+        XCTAssertTrue(scroll.canPull)
+        scroll.configure(image, url: url, viewport: nil, hdrAmount: 1, onPull: nil)
+        XCTAssertFalse(scroll.canPull)
+    }
+
     func testProLensSelection() {
         let pro = Lens.rearChoices(ultraWide: true, tele3x: true)
         XCTAssertEqual(pro.map(\.label), ["0.5×", "1×", "2×", "3×"])

@@ -10,27 +10,148 @@ extension Look {
 
 // MARK: - True EDR / HDR Image View (iOS 17+ UIImageReader + preferredImageDynamicRange = .high)
 
-private struct HDRImageView: UIViewRepresentable {
-    let image: UIImage?
-    var contentMode: UIView.ContentMode = .scaleAspectFit
+// Keep pan/zoom on UIKit's scrolling path. Only a one-finger pull at fit
+// scale sends interactive dismissal progress back to the SwiftUI pager.
+private struct ZoomPhoto: UIViewRepresentable, Animatable {
+    let image: UIImage
+    let url: URL
+    var viewport: CGSize? = nil
+    var hdrAmount: CGFloat = 1
+    var onPull: ((CGSize, Bool) -> Void)? = nil
 
-    var standard = false
-
-    func makeUIView(context: Context) -> UIImageView {
-        let iv = UIImageView()
-        iv.preferredImageDynamicRange = standard ? .standard : .high
-        iv.contentMode = contentMode
-        iv.clipsToBounds = true
-        iv.backgroundColor = .clear
-        iv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        iv.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        return iv
+    var animatableData: CGFloat {
+        get { hdrAmount }
+        set { hdrAmount = newValue }
     }
 
-    func updateUIView(_ uiView: UIImageView, context: Context) {
-        uiView.preferredImageDynamicRange = standard ? .standard : .high
-        uiView.contentMode = contentMode
-        uiView.image = image
+    func makeUIView(context: Context) -> PhotoScrollView { PhotoScrollView() }
+
+    func updateUIView(_ view: PhotoScrollView, context: Context) {
+        view.configure(image, url: url, viewport: viewport, hdrAmount: hdrAmount, onPull: onPull)
+    }
+}
+
+final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
+    private let canvas = UIView()
+    private let base = UIImageView()
+    private let hdr = UIImageView()
+    private var url: URL?
+    private var viewport: CGSize?
+    private var lastSize = CGSize.zero
+    private var onPull: ((CGSize, Bool) -> Void)?
+    private lazy var pull = UIPanGestureRecognizer(target: self, action: #selector(pulling))
+    var canPull: Bool {
+        onPull != nil && zoomScale == minimumZoomScale && !isZooming && !isZoomBouncing
+    }
+
+    init() {
+        super.init(frame: .zero)
+        delegate = self
+        maximumZoomScale = 6
+        contentInsetAdjustmentBehavior = .never
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        addSubview(canvas)
+        base.preferredImageDynamicRange = .standard
+        hdr.preferredImageDynamicRange = .high
+        for layer in [base, hdr] {
+            layer.contentMode = .scaleAspectFill
+            layer.clipsToBounds = true
+            layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            canvas.addSubview(layer)
+        }
+        pull.maximumNumberOfTouches = 1
+        addGestureRecognizer(pull)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTap))
+        tap.numberOfTapsRequired = 2
+        addGestureRecognizer(tap)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ image: UIImage, url: URL, viewport: CGSize?, hdrAmount: CGFloat,
+                   onPull: ((CGSize, Bool) -> Void)?) {
+        self.onPull = onPull
+        if self.url != url || self.viewport != viewport {
+            self.url = url
+            self.viewport = viewport
+            setZoomScale(1, animated: false)
+            lastSize = .zero
+        }
+        if hdr.image !== image {
+            if hdr.image?.size != image.size { lastSize = .zero }
+            hdr.image = image
+            base.image = image
+        }
+        hdr.alpha = hdrAmount
+        base.isHidden = hdrAmount >= 1
+        if lastSize == .zero { setNeedsLayout() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = bounds.size
+        guard size != lastSize, size.width > 0, size.height > 0,
+              let photo = hdr.image?.size, photo.width > 0, photo.height > 0 else { return }
+        lastSize = size
+        // During the tile transition the viewport shrinks to a square crop.
+        let area = viewport ?? size
+        let fit = min(area.width / photo.width, area.height / photo.height)
+        let fitted = CGSize(width: min(size.width, photo.width * fit),
+                            height: min(size.height, photo.height * fit))
+        canvas.bounds = CGRect(origin: .zero, size: fitted)
+        contentSize = canvas.frame.size
+        centerPhoto()
+    }
+
+    private func centerPhoto() {
+        canvas.center = CGPoint(x: max(bounds.width, contentSize.width) / 2,
+                                y: max(bounds.height, contentSize.height) / 2)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerPhoto()
+        // Consume horizontal drags even when a zoomed portrait still fits across.
+        let enlarged = zoomScale > minimumZoomScale
+        if alwaysBounceHorizontal != enlarged { alwaysBounceHorizontal = enlarged }
+    }
+
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        if gesture === pull {
+            let v = pull.velocity(in: window)
+            return canPull && v.y > abs(v.x) * 1.25
+        }
+        if gesture === panGestureRecognizer && zoomScale == minimumZoomScale && !isZooming {
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gesture)
+    }
+
+    @objc private func doubleTap(_ tap: UITapGestureRecognizer) {
+        if zoomScale > minimumZoomScale {
+            setZoomScale(minimumZoomScale, animated: true)
+        } else {
+            let p = tap.location(in: canvas)
+            let w = bounds.width / 2, h = bounds.height / 2
+            zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: true)
+        }
+    }
+
+    @objc private func pulling(_ pan: UIPanGestureRecognizer) {
+        let d = pan.translation(in: window)
+        switch pan.state {
+        case .began, .changed:
+            onPull?(CGSize(width: d.x, height: max(0, d.y)), false)
+        case .ended:
+            let close = canPull && d.y > abs(d.x) * 1.25 && d.y > 30 &&
+                (d.y > 120 || pan.velocity(in: window).y > 650)
+            onPull?(.zero, close)
+        case .cancelled, .failed:
+            onPull?(.zero, false)
+        default: break
+        }
     }
 }
 
@@ -661,7 +782,7 @@ private struct GridReviewPager: View {
     let expanded: Bool
     let close: () -> Void
     let edit: (Shot) -> Void
-    @GestureState private var drag = CGSize.zero
+    @State private var drag = CGSize.zero
     @State private var store = GridPhotoStore()
     @State private var revealed = false
 
@@ -677,7 +798,14 @@ private struct GridReviewPager: View {
                                        target: target, expanded: expanded,
                                        prepared: store.images[shot.displayURL],
                                        hdrAmount: revealed && expanded ? 1 - progress : 0,
-                                       controlsOpacity: max(0, opacity * 4 - 3))
+                                       controlsOpacity: max(0, opacity * 4 - 3),
+                                       onPull: { translation, finish in
+                                           guard expanded, shot.id == current.id else { return }
+                                           if translation == .zero {
+                                               withAnimation(.smooth(duration: 0.29)) { drag = .zero }
+                                               if finish { close() }
+                                           } else { drag = translation }
+                                       })
                         .opacity(expanded || current.id == shot.id ? 1 : 0)
                         .tag(shot.id)
                 }
@@ -686,17 +814,6 @@ private struct GridReviewPager: View {
             .scaleEffect(expanded ? 1 - 0.2 * progress : 1)
             .offset(expanded ? drag : .zero)
         }
-        .contentShape(Rectangle())
-        .simultaneousGesture(DragGesture(minimumDistance: 10).updating($drag) { value, state, _ in
-            let d = value.translation
-            if d.height > abs(d.width) * 1.25 { state = d }
-        }.onEnded { value in
-            let d = value.translation
-            guard expanded, d.height > abs(d.width) * 1.25, d.height > 30,
-                  d.height > 120 || value.velocity.height > 650 else { return }
-            close()
-        })
-        .animation(.smooth(duration: 0.29), value: drag == .zero)
         .task(id: current.id) { await store.prepare(shots, around: current.id) }
         .onChange(of: current.id) { _, _ in revealed = true }
         .onChange(of: expanded && store.images[current.displayURL] != nil, initial: true) { _, ready in
@@ -716,8 +833,7 @@ private struct SingleHDRPhotoPage: View {
     let controlsOpacity: CGFloat
     @State private var activeVersionURL: URL?
     @State private var version: (url: URL, image: UIImage)?
-    @State private var zoom: CGFloat = 1
-    @GestureState private var pinch: CGFloat = 1
+    let onPull: (CGSize, Bool) -> Void
 
     private var versions: [ShotVersion] {
         shot.versions.isEmpty ? [ShotVersion(url: shot.id, label: "原片", order: 1)] : shot.versions
@@ -757,16 +873,11 @@ private struct SingleHDRPhotoPage: View {
                     GeometryReader { geo in
                         if let image = hdrImage ?? HDRLoader.cachedThumbnail(currentURL) {
                             let area = geo.frame(in: .global)
-                            let fit = min(area.width / image.size.width, area.height / image.size.height)
                             let full = expanded || target.isEmpty
-                            ZStack {
-                                HDRImageView(image: image, contentMode: .scaleAspectFill, standard: true)
-                                HDRImageView(image: image, contentMode: .scaleAspectFill)
-                                    .opacity(hdrAmount)
-                            }
-                                .frame(width: full ? image.size.width * fit : target.width,
-                                       height: full ? image.size.height * fit : target.height)
-                                .scaleEffect(full ? max(1, min(6, zoom * pinch)) : 1)
+                            ZoomPhoto(image: image, url: currentURL, viewport: geo.size,
+                                      hdrAmount: hdrAmount, onPull: onPull)
+                                .frame(width: full ? geo.size.width : target.width,
+                                       height: full ? geo.size.height : target.height)
                                 .position(x: full ? geo.size.width / 2 : target.midX - area.minX,
                                           y: full ? geo.size.height / 2 : target.midY - area.minY)
                         } else {
@@ -774,10 +885,6 @@ private struct SingleHDRPhotoPage: View {
                         }
                     }
                 }
-                .contentShape(Rectangle())
-                .gesture(MagnifyGesture().updating($pinch) { v, s, _ in s = v.magnification }
-                    .onEnded { v in zoom = max(1, min(6, zoom * v.magnification)) })
-                .onTapGesture(count: 2) { zoom = zoom == 1 ? 2 : 1 }
 
             Group {
                 if shot.hasRaw {
@@ -797,7 +904,6 @@ private struct SingleHDRPhotoPage: View {
         }
         .task(id: currentURL) {
             let url = currentURL
-            zoom = 1
             guard url != shot.displayURL else { return }
             let full = await Task.detached(priority: .userInitiated) {
                 HDRLoader.loadHDR(from: url, maxSide: 2400)
@@ -1585,10 +1691,6 @@ private struct Review: View {
     @State private var saving = false
     @State private var loading = false
     @State private var message = ""
-    @State private var zoom: CGFloat = 1
-    @State private var offset = CGSize.zero
-    @GestureState private var drag = CGSize.zero
-    @GestureState private var pinch: CGFloat = 1
 
     private var activeVersion: ShotVersion? {
         versions.first(where: { $0.url == activeVersionURL }) ?? versions.last
@@ -1628,19 +1730,8 @@ private struct Review: View {
             }
 
             if let image = (edit && !before ? rendered : nil) ?? original {
-                Color.clear
-                    .overlay {
-                        HDRImageView(image: image, contentMode: .scaleAspectFit)
-                            .scaleEffect(max(1, min(6, zoom * pinch)))
-                            .offset(x: offset.width + drag.width, y: offset.height + drag.height)
-                    }
-                    .clipped()
-                    .contentShape(Rectangle())
-                    .gesture(MagnifyGesture().updating($pinch) { v, state, _ in state = v.magnification }
-                        .onEnded { v in zoom = max(1, min(6, zoom * v.magnification)); if zoom == 1 { offset = .zero } })
-                    .simultaneousGesture(DragGesture().updating($drag) { v, state, _ in if zoom > 1 { state = v.translation } }
-                        .onEnded { v in if zoom > 1 { offset.width += v.translation.width; offset.height += v.translation.height } })
-                    .onTapGesture(count: 2) { zoom = zoom == 1 ? 2 : 1; offset = .zero }
+                ZoomPhoto(image: image, url: currentURL)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay { if loading { ProgressView().tint(.yellow) } }
             } else { Spacer() }
 
