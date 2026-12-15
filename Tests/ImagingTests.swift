@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import UIKit
 import AVFoundation
@@ -59,10 +60,13 @@ final class ImagingTests: XCTestCase {
         active.layoutIfNeeded()
         active.setZoomScale(3, animated: false)
         XCTAssertFalse(active.atRest)
+        XCTAssertTrue(active.panGestureRecognizer.isEnabled)
         update(0..<3)
         XCTAssertEqual(active.zoomScale, 3)
         active.setZoomScale(1, animated: false)
         XCTAssertTrue(active.atRest)
+        XCTAssertFalse(active.panGestureRecognizer.isEnabled)
+        XCTAssertTrue(pager.panGestureRecognizer.isEnabled)
         let next = try XCTUnwrap(views.first(where: { $0.frame.minX == size.width * 2 }))
         pager.contentOffset.x = size.width * 2
         pager.scrollViewDidEndDecelerating(pager)
@@ -145,6 +149,32 @@ final class ImagingTests: XCTestCase {
         XCTAssertEqual(pixel[0], pixel[1], accuracy: 0.002)
         XCTAssertEqual(pixel[1], pixel[2], accuracy: 0.002)
     }
+    func testToneZones() throws {
+        XCTAssertNotNil(PLKernels.zones)
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        let rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        func sample(_ l: CGFloat, _ settings: DevelopSettings) throws -> Float {
+            let color = try XCTUnwrap(CIColor(red: l, green: l, blue: l, alpha: 1, colorSpace: space))
+            let source = CIImage(color: color).cropped(to: rect)
+            var rgba = [Float](repeating: 0, count: 4)
+            Developer.ctx.render(Developer.adjustZones(source, settings), toBitmap: &rgba, rowBytes: 16,
+                                 bounds: rect, format: .RGBAf, colorSpace: space)
+            return rgba[1]
+        }
+        let base = DevelopSettings()
+        var d = base
+        d.blackEV = -1
+        d.shadowEV = 1
+        d.highlightEV = -1
+        d.whiteEV = 1
+        let decoded = try JSONDecoder().decode(DevelopSettings.self, from: JSONEncoder().encode(d))
+        XCTAssertEqual(decoded, d)
+        for (l, gain) in [(0.004, 0.5), (0.032, 2.0), (0.18, 1.0), (0.72, 0.5), (5.0, 2.0)] {
+            let neutral = try sample(l, base)
+            XCTAssertEqual(try sample(l, decoded) / neutral, Float(gain), accuracy: 0.02)
+        }
+    }
+
     func testNaturalTone() throws {
         XCTAssertNotNil(PLKernels.tone)
         func value(_ image: CIImage) -> Float {
@@ -543,5 +573,124 @@ extension ImagingTests {
         guard times.count > 2 else { return XCTFail("Missing frame samples") }
         let dt = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }.sorted()
         print("PhotoMotion ticks=\(dt.count) p50=\(dt[dt.count/2]) p95=\(dt[dt.count*95/100]) over25ms=\(dt.filter { $0 > 25 }.count)")
+    }
+}
+
+extension ImagingTests {
+    @MainActor
+    func testRAWWorkspace() async throws {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+              let shot = Shot.list().first(where: { $0.hasRaw })
+        else { throw XCTSkip("Requires a local RAW pair") }
+        let host = UIHostingController(rootView: NavigationStack {
+            Review(shot: shot, initialURL: shot.displayURL, onVersionsChanged: { _ in XCTFail("Unexpected save") })
+        }.preferredColorScheme(.dark))
+        host.view.frame = window.bounds
+        window.addSubview(host.view)
+        defer { host.view.removeFromSuperview() }
+        try await Task.sleep(for: .seconds(3))
+        func preview(_ view: UIView) -> PhotoScrollView? {
+            if let photo = view as? PhotoScrollView { return photo }
+            for subview in view.subviews {
+                if let photo = preview(subview) { return photo }
+            }
+            return nil
+        }
+        let photo = try XCTUnwrap(preview(host.view))
+        XCTAssertEqual(photo.bounds.width, window.bounds.width, accuracy: 1)
+        let canvas = try XCTUnwrap(photo.viewForZooming(in: photo))
+        XCTAssertTrue(photo.bounds.insetBy(dx: -1, dy: -1).contains(canvas.frame))
+        photo.setZoomScale(2, animated: false)
+        photo.bounds.size.height += 100
+        photo.layoutIfNeeded()
+        XCTAssertEqual(photo.zoomScale, 2)
+    }
+}
+
+extension ImagingTests {
+    @MainActor
+    func testGridTransitionAndPaging() async throws {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
+        else { throw XCTSkip("Needs a visible app window") }
+        let shots = Array(Shot.list().prefix(3))
+        guard shots.count == 3 else { throw XCTSkip("Requires three local images") }
+        for shot in shots { _ = shot.image(320) }
+        let tile = CGRect(x: 12, y: 165, width: 120, height: 120)
+        var selected: URL? = shots[0].id
+        func grid(_ index: Int, expanded: Bool) -> GridReviewPager {
+            GridReviewPager(shots: shots, source: Binding(get: { selected }, set: { selected = $0 }),
+                            current: shots[index], hasRaw: true, target: tile, expanded: expanded,
+                            selectedVersion: .constant(nil), close: { XCTFail("Unexpected close") }, edit: { _ in })
+        }
+        let host = UIHostingController(rootView: grid(0, expanded: false))
+        host.view.frame = window.bounds
+        window.addSubview(host.view)
+        defer { host.view.removeFromSuperview() }
+        func findPager(_ view: UIView) -> PhotoPages.Pager? {
+            if let pager = view as? PhotoPages.Pager { return pager }
+            for subview in view.subviews {
+                if let pager = findPager(subview) { return pager }
+            }
+            return nil
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        let pager = try XCTUnwrap(findPager(host.view))
+        let first = try XCTUnwrap(pager.subviews.compactMap { $0 as? PhotoScrollView }.first { $0.isUserInteractionEnabled })
+        let canvas = try XCTUnwrap(first.viewForZooming(in: first))
+        let start = canvas.convert(canvas.bounds, to: window)
+        XCTAssertEqual(start.width, tile.width, accuracy: 1)
+        XCTAssertEqual(start.minX, tile.minX, accuracy: 1)
+        withAnimation(.easeInOut(duration: 0.35)) { host.rootView = grid(0, expanded: true) }
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertTrue(pager.isUserInteractionEnabled)
+        XCTAssertGreaterThan(canvas.bounds.width, tile.width)
+        XCTAssertTrue(window.hitTest(CGPoint(x: window.bounds.midX, y: window.bounds.midY), with: nil)?.isDescendant(of: pager) == true)
+        XCTAssertTrue(first.atRest)
+        XCTAssertFalse(first.panGestureRecognizer.isEnabled)
+        XCTAssertTrue(first.pinchGestureRecognizer?.isEnabled == true)
+        XCTAssertTrue(pager.panGestureRecognizer.isEnabled)
+        first.setZoomScale(2, animated: false)
+        XCTAssertTrue(first.panGestureRecognizer.isEnabled)
+        XCTAssertFalse(first.canPull)
+        first.setZoomScale(1, animated: false)
+        XCTAssertTrue(first.canPull)
+        for index in [1, 0] {
+            pager.contentOffset.x = CGFloat(index) * pager.bounds.width
+            pager.scrollViewDidEndDecelerating(pager)
+            XCTAssertEqual(selected, shots[index].id)
+            host.rootView = grid(index, expanded: true)
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertTrue(findPager(host.view) === pager)
+            XCTAssertEqual(pager.contentOffset.x, CGFloat(index) * pager.bounds.width, accuracy: 1)
+        }
+    }
+}
+
+extension ImagingTests {
+    func testVersionExportWithToneEdits() async throws {
+        guard let shot = Shot.list().first(where: { $0.hasRaw && $0.recipe?.exposures.count == 1 }),
+              var settings = shot.recipe?.settings else { throw XCTSkip("Needs a single-frame RAW pair") }
+        settings.highlightEV = -0.42
+        settings.shadowEV = 0.34
+        settings.saveToPhotos = false
+        settings.keepApplePhoto = false
+        settings.saveDNG = false
+        let job = try shot.job(settings)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        let previous = Developer.outputDirectory
+        Developer.outputDirectory = temp
+        defer {
+            Developer.outputDirectory = previous
+            try? FileManager.default.removeItem(at: temp)
+        }
+        let result = await Developer.processVersion(job, baseStem: shot.baseStemName)
+        let url = try XCTUnwrap(result.url)
+        XCTAssertTrue(url.lastPathComponent.hasSuffix("_v2.heic"))
+        XCTAssertNotNil(HDRLoader.loadHDR(from: url, maxSide: 640))
+        let version = ShotVersion(url: url, label: "v2", order: 2)
+        XCTAssertEqual(version.recipe?.settings.highlightEV, settings.highlightEV)
+        XCTAssertEqual(version.recipe?.settings.shadowEV, settings.shadowEV)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: shot.raw.path))
     }
 }

@@ -319,6 +319,11 @@ struct DevelopSettings: Codable, Sendable, Equatable {
     var portraitFill: Bool? = true
     // Optional for recipes written before v1.3. Missing means use the original rendering.
     var highlights: Float? = 0.75
+    // Signed, scene-linear exposure trims. Missing fields mean neutral in older recipes.
+    var highlightEV: Float?
+    var shadowEV: Float?
+    var whiteEV: Float?
+    var blackEV: Float?
     var defringe: Bool? = true
     var sharpness: Float = 0
     var luminanceNR: Float = 0.1

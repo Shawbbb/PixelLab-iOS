@@ -83,10 +83,11 @@ enum Developer {
             return (nil, Result(thumb: nil, message: "保存副本失败"))
         }
         try? Recipe(job).store(nextTo: out)
+        var message = "已保存 v\(ver)"
         if job.develop.saveToPhotos {
-            _ = await saveToPhotos(primary: out, dng: nil, apple: nil)
+            message += await saveToPhotos(primary: out, dng: nil, apple: nil) ? " · 已存入相册" : " · 系统相册写入失败"
         }
-        return (out, Result(thumb: thumbnail(sdr), message: "已保存 v\(ver)"))
+        return (out, Result(thumb: thumbnail(sdr), message: message))
     }
 
     static func process(_ job: CaptureJob) async -> Result {
@@ -474,7 +475,15 @@ enum Developer {
         return (base.settingContentHeadroom(1), hdr.settingContentHeadroom(0))
     }
 
-    static func finish(_ img: CIImage, _ d: DevelopSettings) -> CIImage {
+    static func adjustZones(_ source: CIImage, _ d: DevelopSettings) -> CIImage {
+        let values = [d.blackEV, d.shadowEV, d.highlightEV, d.whiteEV].map { min(1, max(-1, $0 ?? 0)) }
+        guard values.contains(where: { $0 != 0 }) else { return source }
+        return PLKernels.zones?.apply(extent: source.extent, roiCallback: { _, rect in rect },
+                                      arguments: [source, values[0], values[1], values[2], values[3]]) ?? source
+    }
+
+    static func finish(_ source: CIImage, _ d: DevelopSettings) -> CIImage {
+        let img = adjustZones(source, d)
         let low = d.sharpness > 0 ? img.clampedToExtent().applyingGaussianBlur(sigma: 1.2).cropped(to: img.extent) : img
         if let result = PLKernels.finish?.apply(extent: img.extent, roiCallback: { _, r in r },
                                                 arguments: [img, low, d.sharpness, d.saturation, Float(d.adaptive ? 1 : 0)]) {

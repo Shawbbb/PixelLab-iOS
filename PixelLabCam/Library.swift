@@ -32,6 +32,22 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     private var lastSize = CGSize.zero
     private var onPull: ((CGSize, Bool) -> Void)?
     private lazy var pull = UIPanGestureRecognizer(target: self, action: #selector(pulling))
+    private var tile = CGRect.zero
+    private var opening: CGFloat = 1
+
+    // The viewport and page stride never resize. Interpolate only the visible
+    // photo rectangle so there is no second "unfold" when the aspect changes.
+    func setTransition(from rect: CGRect, progress: CGFloat) {
+        let next = rect.isEmpty || progress >= 0.9999 ? 1 : max(0, progress)
+        guard next != opening || (next < 1 && tile != rect) else { return }
+        tile = rect
+        opening = next
+        clipsToBounds = next == 1
+        if next < 1 && zoomScale != 1 { setZoomScale(1, animated: false) }
+        lastSize = .zero
+        setNeedsLayout()
+    }
+
     var atRest: Bool {
         zoomScale == minimumZoomScale && !isZooming && !isZoomBouncing &&
         !isDecelerating && !isZoomAnimating
@@ -42,6 +58,9 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
         super.init(frame: .zero)
         delegate = self
         maximumZoomScale = 6
+        // Leave horizontal and downward pans to the pager and the pull
+        // recognizer until a pinch or double tap actually enlarges the image.
+        panGestureRecognizer.isEnabled = false
         contentInsetAdjustmentBehavior = .never
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
@@ -71,6 +90,7 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
             self.url = url
             setZoomScale(1, animated: false)
             pull.isEnabled = true
+            panGestureRecognizer.isEnabled = false
             lastSize = .zero
         }
         if self.viewport != viewport {
@@ -84,20 +104,32 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
         }
         hdr.alpha = hdrAmount
         base.isHidden = hdrAmount >= 1
+        if atRest && panGestureRecognizer.isEnabled { panGestureRecognizer.isEnabled = false }
         if lastSize == .zero { setNeedsLayout() }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // UIKit can reactivate its pan when the scroll view enters a window.
+        // Keep the independent pinch recognizer available at minimum scale.
+        if atRest && panGestureRecognizer.isEnabled { panGestureRecognizer.isEnabled = false }
         let size = bounds.size
         guard size != lastSize, size.width > 0, size.height > 0,
               let photo = hdr.image?.size, photo.width > 0, photo.height > 0 else { return }
         lastSize = size
-        // During the tile transition the viewport shrinks to a square crop.
+
         let area = viewport ?? size
         let fit = min(area.width / photo.width, area.height / photo.height)
         let fitted = CGSize(width: min(size.width, photo.width * fit),
                             height: min(size.height, photo.height * fit))
+        if opening < 1 {
+            let destination = CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2,
+                                     width: fitted.width, height: fitted.height)
+            func blend(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * opening }
+            canvas.frame = CGRect(x: blend(tile.minX, destination.minX), y: blend(tile.minY, destination.minY),
+                                  width: blend(tile.width, fitted.width), height: blend(tile.height, fitted.height))
+            return
+        }
         canvas.bounds = CGRect(origin: .zero, size: fitted)
         contentSize = canvas.frame.size
         centerPhoto()
@@ -114,10 +146,12 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         // A pinch ending with one finger still down must never turn into a pull.
         pull.isEnabled = false
+        panGestureRecognizer.isEnabled = true
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        pull.isEnabled = scale == minimumZoomScale
+        pull.isEnabled = scale <= minimumZoomScale
+        panGestureRecognizer.isEnabled = scale > minimumZoomScale
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -125,6 +159,7 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
         // Consume horizontal drags even when a zoomed portrait still fits across.
         let enlarged = zoomScale > minimumZoomScale
         if alwaysBounceHorizontal != enlarged { alwaysBounceHorizontal = enlarged }
+        if !isZooming && !isZoomAnimating { panGestureRecognizer.isEnabled = enlarged }
     }
 
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
@@ -437,7 +472,11 @@ struct PhotoLibrary: View {
     @State private var gridWidth: CGFloat = 0
     @State private var expanded = false
     @State private var closing = false
-    @State private var gridEdit: Shot?
+    @State private var selectedVersion: URL?
+    private struct EditRequest: Hashable {
+        let shot: Shot
+        let url: URL
+    }
 
     private var gridShot: Shot? {
         guard let gridSource else { return nil }
@@ -447,9 +486,10 @@ struct PhotoLibrary: View {
     private func closeGridPhoto() {
         guard !closing else { return }
         closing = true
-        withAnimation(.smooth(duration: 0.29), completionCriteria: .removed) {
+        withAnimation(.easeInOut(duration: 0.29), completionCriteria: .removed) {
             expanded = false
         } completion: {
+            selectedVersion = nil
             gridSource = nil
             closing = false
         }
@@ -465,7 +505,7 @@ struct PhotoLibrary: View {
     @State private var selecting = false
     @State private var selectedIDs: Set<URL> = []
     @State private var zoomedFilmShot: Shot? = nil
-    @State private var rawEditShot: Shot? = nil
+    @State private var rawEditShot: EditRequest? = nil
 
     private func switchGallery() {
         PLHaptics.selection()
@@ -526,7 +566,7 @@ struct PhotoLibrary: View {
                         selecting: selecting,
                         selectedIDs: $selectedIDs,
                         zoomedShot: $zoomedFilmShot,
-                        onOpenRawEdit: { shot in rawEditShot = shot }
+                        onOpenRawEdit: { shot in withAnimation { rawEditShot = EditRequest(shot: shot, url: shot.displayURL) } }
                     )
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.06, anchor: .bottom)))
                     .zIndex(1)
@@ -554,13 +594,17 @@ struct PhotoLibrary: View {
                                                         dx: proxy.frame(in: .global).minX,
                                                         dy: proxy.frame(in: .global).minY)
                                                     } ?? .zero,
-                                                    expanded: expanded, close: closeGridPhoto,
-                                                    edit: { gridEdit = $0 })
+                                                    expanded: expanded, selectedVersion: $selectedVersion, close: closeGridPhoto,
+                                                    edit: { shot in
+                                                        withAnimation {
+                                                            rawEditShot = EditRequest(shot: shot, url: selectedVersion ?? shot.displayURL)
+                                                        }
+                                                    })
                                         .task {
                                             // Wait for the selected page to lay out at the tile before expanding.
                                             try? await Task.sleep(for: .milliseconds(32))
                                             guard !Task.isCancelled, !closing else { return }
-                                            withAnimation(.smooth(duration: 0.32)) { expanded = true }
+                                            withAnimation(.timingCurve(0.22, 0.72, 0.23, 1, duration: reduceMotion ? 0.15 : 0.36)) { expanded = true }
                                         }
                                 }
                                 .transition(.identity)
@@ -581,52 +625,66 @@ struct PhotoLibrary: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if gridSource != nil {
-                        Button(action: closeGridPhoto) { Image(systemName: "chevron.left") }
-                            .accessibilityLabel("返回照片与冲洗")
-                    } else if zoomedFilmShot != nil {
-                        Button {
-                            PLHaptics.impact(.light)
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { zoomedFilmShot = nil }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.left")
-                                Text("总览")
+                    ZStack(alignment: .leading) {
+                        if expanded {
+                            Button(action: closeGridPhoto) { Image(systemName: "chevron.left") }
+                                .accessibilityLabel("返回照片与冲洗")
+                                .transition(.opacity)
+                        } else if zoomedFilmShot != nil {
+                            Button {
+                                PLHaptics.impact(.light)
+                                withAnimation(.smooth(duration: 0.34)) { zoomedFilmShot = nil }
+                            } label: {
+                                Label("总览", systemImage: "chevron.left")
                             }
-                        }
-                    } else {
-                        HStack(spacing: 12) {
-                            Button(action: switchGallery) {
-                                Image(systemName: galleryStyle == .filmstrip ? "square.grid.3x3" : "film")
+                        } else {
+                            HStack(spacing: 8) {
+                                Button(action: switchGallery) {
+                                    Image(systemName: galleryStyle == .filmstrip ? "square.grid.3x3" : "film")
+                                }.accessibilityLabel("切换图库样式")
+                                if !shots.isEmpty {
+                                    Button(selecting ? "取消(\(selectedIDs.count))" : "多选", action: toggleSelectionMode)
+                                        .font(.subheadline.weight(.medium))
+                                }
                             }
-                            .accessibilityLabel("切换图库样式")
-
-                            if !shots.isEmpty {
-                                Button(selecting ? "取消(\(selectedIDs.count))" : "多选", action: toggleSelectionMode)
-                                    .font(.subheadline.weight(.medium))
-                            }
+                            .transition(.opacity)
                         }
                     }
+                    .buttonStyle(.glass)
+                    .disabled(closing)
+                    .animation(.easeInOut(duration: 0.25), value: expanded)
                 }
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .confirmationAction) {
-                    if let gridShot {
-                        ShareLink(item: gridShot.displayURL) {
-                            Label("分享原片", systemImage: "square.and.arrow.up")
+                    ZStack(alignment: .trailing) {
+                        if let gridShot, expanded {
+                            ShareLink(item: selectedVersion ?? gridShot.displayURL) {
+                                Label("分享当前成片", systemImage: "square.and.arrow.up")
+                            }
+                            .labelStyle(.iconOnly)
+                            .transition(.opacity)
+                        } else if selecting, !selectedIDs.isEmpty {
+                            ShareLink(items: shots.filter { selectedIDs.contains($0.id) }.map(\.displayURL)) {
+                                Image(systemName: "square.and.arrow.up")
+                            }.accessibilityLabel("分享选中照片")
+                        } else if zoomedFilmShot == nil {
+                            Button("完成") { dismiss() }.fontWeight(.semibold).transition(.opacity)
                         }
-                    } else if selecting, !selectedIDs.isEmpty {
-                        ShareLink(items: shots.filter { selectedIDs.contains($0.id) }.map(\.displayURL)) {
-                            Image(systemName: "square.and.arrow.up")
-                        }.accessibilityLabel("分享选中照片")
-                    } else if zoomedFilmShot == nil {
-                        Button("完成") { dismiss() }.fontWeight(.semibold)
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(closing)
+                    .animation(.easeInOut(duration: 0.25), value: expanded)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+            .navigationDestination(item: $rawEditShot) { request in
+                Review(shot: request.shot, initialURL: request.url) { url in
+                    shots = Shot.list()
+                    if gridSource == request.shot.id { selectedVersion = url }
+                    if zoomedFilmShot?.id == request.shot.id {
+                        zoomedFilmShot = shots.first { $0.id == request.shot.id }
                     }
                 }
-            }
-            .navigationDestination(item: $gridEdit) { shot in
-                Review(shot: shot, startEditing: true, onVersionsChanged: { shots = Shot.list() })
-            }
-            .navigationDestination(item: $rawEditShot) { shot in
-                Review(shot: shot, onVersionsChanged: { shots = Shot.list() })
             }
             .onAppear { shots = Shot.list() }
         }
@@ -786,13 +844,14 @@ private final class GridPhotoStore {
     }
 }
 
-private struct GridReviewPager: View {
+struct GridReviewPager: View {
     let shots: [Shot]
     @Binding var source: URL?
     let current: Shot
     let hasRaw: Bool
     let target: CGRect
     let expanded: Bool
+    @Binding var selectedVersion: URL?
     let close: () -> Void
     let edit: (Shot) -> Void
     @State private var drag = CGSize.zero
@@ -816,9 +875,11 @@ private struct GridReviewPager: View {
             Color.black.ignoresSafeArea().opacity(opacity)
             SingleHDRPhotoPage(shot: current, hasRaw: hasRaw, onEditRaw: { edit(current) },
                                target: target, expanded: expanded,
-                               pages: pages, onPage: { if expanded { source = $0 } },
+                               pages: pages, onPage: { id in
+                                   if expanded { selectedVersion = nil; source = id }
+                               },
                                hdrAmount: revealed && expanded ? 1 - progress : 0,
-                               controlsOpacity: max(0, opacity * 4 - 3),
+                               controlsOpacity: max(0, opacity * 4 - 3), selection: $selectedVersion,
                                onPull: { translation, finish in
                                    guard expanded else { return }
                                    if translation == .zero {
@@ -829,7 +890,7 @@ private struct GridReviewPager: View {
             .scaleEffect(expanded ? 1 - 0.2 * progress : 1)
             .offset(expanded ? drag : .zero)
         }
-        .task(id: current.id) { await store.prepare(shots, around: current.id) }
+        .task(id: current.displayURL) { await store.prepare(shots, around: current.id) }
         .onChange(of: current.id) { _, _ in revealed = true }
         .onChange(of: expanded && store.images[current.displayURL] != nil, initial: true) { _, ready in
             guard ready, !revealed else { return }
@@ -850,12 +911,14 @@ struct PhotoPages: UIViewRepresentable, Animatable {
     let current: URL
     let viewport: CGSize
     var hdrAmount: CGFloat
+    var tile: CGRect = .zero
+    var progress: CGFloat = 1
     let onPage: (URL) -> Void
     let onPull: (CGSize, Bool) -> Void
 
-    var animatableData: CGFloat {
-        get { hdrAmount }
-        set { hdrAmount = newValue }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { .init(hdrAmount, progress) }
+        set { hdrAmount = newValue.first; progress = newValue.second }
     }
 
     func makeUIView(context: Context) -> Pager { Pager() }
@@ -891,6 +954,9 @@ struct PhotoPages: UIViewRepresentable, Animatable {
 
         func update(_ model: PhotoPages) {
             onPage = model.onPage
+            let transitioning = model.progress < 0.9999 && !model.tile.isEmpty
+            if clipsToBounds == transitioning { clipsToBounds = !transitioning }
+            if isUserInteractionEnabled == transitioning { isUserInteractionEnabled = !transitioning }
             let next = model.pages.map(\.id)
             if ids != next || active != model.current {
                 for id in ids where !next.contains(id) {
@@ -910,10 +976,15 @@ struct PhotoPages: UIViewRepresentable, Animatable {
                     view = PhotoScrollView()
                     views[page.id] = view
                     addSubview(view)
+                    // The pager declines vertical or zoomed pans in shouldBegin.
+                    // Give it first refusal before the nested scroll view pans.
+                    view.panGestureRecognizer.require(toFail: panGestureRecognizer)
                     lastSize = .zero
                     setNeedsLayout()
                 }
                 let selected = page.id == active
+                view.isHidden = transitioning && !selected
+                view.setTransition(from: selected ? model.tile : .zero, progress: model.progress)
                 if view.isUserInteractionEnabled != selected {
                     view.isUserInteractionEnabled = selected
                     view.accessibilityElementsHidden = !selected
@@ -963,7 +1034,7 @@ private struct SingleHDRPhotoPage: View {
     let onPage: (URL) -> Void
     let hdrAmount: CGFloat
     let controlsOpacity: CGFloat
-    @State private var selection: (shot: URL, url: URL)?
+    @Binding var selection: URL?
     @State private var version: (url: URL, image: UIImage)?
     let onPull: (CGSize, Bool) -> Void
 
@@ -971,7 +1042,7 @@ private struct SingleHDRPhotoPage: View {
         shot.versions.isEmpty ? [ShotVersion(url: shot.id, label: "原片", order: 1)] : shot.versions
     }
     private var currentURL: URL {
-        if let selection, selection.shot == shot.id { return selection.url }
+        if let selection { return selection }
         return shot.displayURL
     }
 
@@ -990,7 +1061,7 @@ private struct SingleHDRPhotoPage: View {
                             let sel = v.url == currentURL
                             Button {
                                 PLHaptics.selection()
-                                selection = (shot.id, v.url)
+                                selection = v.url
                             } label: {
                                 Text(v.label)
                                     .font(.system(size: 12, weight: sel ? .bold : .medium, design: .rounded))
@@ -1011,13 +1082,11 @@ private struct SingleHDRPhotoPage: View {
                     GeometryReader { geo in
                         if visiblePages.contains(where: { $0.id == shot.id && $0.image != nil }) {
                             let area = geo.frame(in: .global)
-                            let full = expanded || target.isEmpty
                             PhotoPages(pages: visiblePages, current: shot.id, viewport: geo.size,
-                                       hdrAmount: hdrAmount, onPage: onPage, onPull: onPull)
-                                .frame(width: full ? geo.size.width : target.width,
-                                       height: full ? geo.size.height : target.height)
-                                .position(x: full ? geo.size.width / 2 : target.midX - area.minX,
-                                          y: full ? geo.size.height / 2 : target.midY - area.minY)
+                                       hdrAmount: hdrAmount,
+                                       tile: target.offsetBy(dx: -area.minX, dy: -area.minY),
+                                       progress: expanded ? 1 : 0, onPage: onPage, onPull: onPull)
+                                .frame(width: geo.size.width, height: geo.size.height)
                         } else {
                             ProgressView().tint(.yellow).frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -1026,7 +1095,7 @@ private struct SingleHDRPhotoPage: View {
 
             Group {
                 if hasRaw {
-                    Button("再次冲洗 RAW") { onEditRaw() }
+                    Button("RAW 冲洗") { onEditRaw() }
                         .font(.subheadline.weight(.semibold))
                         .buttonStyle(.glassProminent)
                         .tint(.yellow)
@@ -1691,6 +1760,8 @@ private actor Renderer {
         let lensCorrection: Bool
         let defringe: Bool
         let portraitFill: Bool
+        let protection: Float
+        let legacyEDR: Float?
     }
 
     private var cachedKey: CacheKey?
@@ -1710,7 +1781,8 @@ private actor Renderer {
             adaptive: d.adaptive,
             lensCorrection: d.lensCorrection,
             defringe: d.defringe ?? false,
-            portraitFill: d.portraitFill ?? false
+            portraitFill: d.portraitFill ?? false,
+            protection: d.highlights ?? 0, legacyEDR: d.hdrPeak == nil ? d.hdrAmount : nil
         )
 
         let baseLinear: CIImage
@@ -1734,7 +1806,7 @@ private actor Renderer {
             Developer.configure(f, job)
             let frames = job.rawFrames.map { RAWFrame(data: $0.data, exposure: $0.exposure) }
             if let merge = Stacker.makeMerge(frames: frames, configure: { Developer.configure($0, job) }) {
-                merge.protection = min(1, max(0, d.highlights ?? 0.75))
+                merge.protection = min(1, max(0, d.highlights ?? 0))
                 f.linearSpaceFilter = merge
             }
             f.extendedDynamicRangeAmount = d.hdrPeak == nil ? min(2, max(0.3, d.hdrAmount)) : 1.6
@@ -1809,252 +1881,305 @@ private actor Renderer {
 private enum EditTab: String, CaseIterable, Identifiable {
     case tone = "影调"
     case detail = "细节"
-    case export = "输出"
+    case export = "输出设置"
     var id: String { rawValue }
 }
 
-private struct Review: View {
+struct Review: View {
     let shot: Shot
-    var startEditing: Bool = false
-    var onVersionsChanged: () -> Void = {}
-
-    @State private var versions: [ShotVersion] = []
-    @State private var activeVersionURL: URL?
+    let initialURL: URL
+    let onVersionsChanged: (URL) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var d = DevelopSettings()
+    @State private var baseline = DevelopSettings()
     @State private var tab: EditTab = .tone
+    @State private var tone: Tone = .exposure
+    @State private var headerTint: UIImage?
+    private enum Tone: String, CaseIterable {
+        case exposure = "曝光", highlights = "高光", shadows = "阴影", whites = "白色色阶", blacks = "黑色色阶"
+        case contrast = "对比度", saturation = "饱和度"
+    }
     @State private var original: UIImage?
     @State private var rendered: UIImage?
-    @State private var edit = false
     @State private var before = false
     @State private var saving = false
-    @State private var loading = false
+    @State private var loading = true
+    @State private var ready = false
+    @State private var entered = false
+    @State private var collapsed = false
+    @GestureState(resetTransaction: Transaction(animation: .easeInOut(duration: 0.26))) private var pull: CGFloat = 0
     @State private var message = ""
+    @State private var savedURL: URL?
+    @State private var savedSettings: DevelopSettings?
+    @State private var isFront = false
+    @State private var missingRecipe = false
 
-    private var activeVersion: ShotVersion? {
-        versions.first(where: { $0.url == activeVersionURL }) ?? versions.last
-    }
-
-    private var currentURL: URL {
-        activeVersion?.url ?? shot.displayURL
-    }
-
-    private var isFront: Bool {
-        shot.recipe?.front ?? shot.baseStemName.contains("_front")
-    }
+    private var motion: Animation { .easeInOut(duration: reduceMotion ? 0.12 : 0.3) }
 
     var body: some View {
-        VStack(spacing: 10) {
-            // Multi-version switcher bar (when a DNG has >1 saved versions)
-            if versions.count > 1 && !edit {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(versions) { v in
-                            let sel = v.url == currentURL
-                            Button {
-                                PLHaptics.selection()
-                                activeVersionURL = v.url
-                                d = v.recipe?.settings ?? shot.recipe?.settings ?? DevelopSettings()
-                            } label: {
-                                Text(v.label)
-                                    .font(.system(size: 12, weight: sel ? .bold : .medium, design: .rounded))
-                                    .foregroundStyle(sel ? .black : .white.opacity(0.85))
-                                    .padding(.horizontal, 12).padding(.vertical, 5)
-                                    .background(sel ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 4)
+        GeometryReader { geo in
+            let height = min(188, max(110, geo.size.height * 0.245))
+            let distance = height + 52
+            let offset = min(distance, max(0, (collapsed ? distance : 0) + pull))
+            let available = max(1, geo.size.height - height - 126 + offset)
+            ZStack(alignment: .bottom) {
+                Color.black
+                if let image = (before ? original : rendered) ?? original {
+                    ZoomPhoto(image: image, url: initialURL)
+                        .frame(width: geo.size.width, height: available)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .opacity(entered ? 1 : 0)
                 }
-            }
-
-            if let image = (edit && !before ? rendered : nil) ?? original {
-                ZoomPhoto(image: image, url: currentURL)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay { if loading { ProgressView().tint(.yellow) } }
-            } else { Spacer() }
-
-            if !message.isEmpty {
-                Text(message)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.yellow)
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .glassEffect(.regular, in: .capsule)
-            }
-
-            if edit {
-                VStack(spacing: 10) {
-                    HStack(spacing: 10) {
-                        Button(before ? "查看调整" : "查看原片") {
-                            PLHaptics.impact(.light)
-                            before.toggle()
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .buttonStyle(.glass)
-                        .tint(before ? .yellow : .white)
-
-                        Button("重置") {
-                            PLHaptics.impact(.light)
-                            d = activeVersion?.recipe?.settings ?? shot.recipe?.settings ?? DevelopSettings()
-                            before = false
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .buttonStyle(.glass)
-
-                        Spacer()
-
-                        Button("保存新版本") { save() }
-                            .font(.subheadline.weight(.semibold))
-                            .buttonStyle(.glassProminent)
-                            .tint(.yellow)
-                            .foregroundStyle(.black)
-                            .disabled(loading || rendered == nil)
-                            .accessibilityIdentifier("saveCopy")
+                VStack(spacing: 8) {
+                    if !message.isEmpty {
+                        Text(message).font(.caption.weight(.medium))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .glassEffect(.regular, in: .capsule)
                     }
-
-                    Picker("分组", selection: $tab) {
-                        ForEach(EditTab.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-
-                    ScrollView {
-                        VStack(spacing: 12) {
-                            if shot.recipe == nil {
-                                Text("旧版 DNG 没有配方，按全幅默认参数冲洗。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            switch tab {
-                            case .tone:
-                                HStack {
-                                    Text("影像风格").font(.subheadline)
-                                    Spacer()
-                                    Picker("影像风格", selection: $d.look) {
-                                        ForEach(Look.choices) { Text($0.label).tag($0) }
-                                    }
-                                    .labelsHidden()
-                                }
-                                PLSliderRow(title: "曝光", value: $d.exposure, range: -3...3, step: 0.05, format: { String(format: "%+.2f", $0) })
-                                PLSliderRow(title: "对比度", value: $d.contrast, range: -1...1, step: 0.05, format: { String(format: "%+.0f", $0 * 100) })
-                                PLSliderRow(title: "饱和度", value: $d.saturation, range: 0...2, step: 0.05, format: { "\(Int(($0 * 100).rounded()))" })
-                                HighlightControls(settings: $d, front: isFront, includeDefringe: false)
-                            case .detail:
-                                Toggle("自适应降噪与高光保护", isOn: $d.adaptive).font(.subheadline)
-                                PLSliderRow(title: "明度降噪", value: $d.luminanceNR, range: 0...1, step: 0.05, format: { "\(Int(($0 * 100).rounded()))" })
-                                PLSliderRow(title: "色彩降噪", value: $d.colorNR, range: 0...1, step: 0.05, format: { "\(Int(($0 * 100).rounded()))" })
-                                PLSliderRow(title: "锐化", value: $d.sharpness, range: 0...1, step: 0.05, format: { "\(Int(($0 * 100).rounded()))" })
-                                Toggle("自动去色边", isOn: Binding(get: { d.defringe ?? false }, set: { d.defringe = $0 })).font(.subheadline)
-                                PLSliderRow(title: "颗粒", value: $d.grain, range: 0...1, step: 0.05, format: { "\(Int(($0 * 100).rounded()))" })
-                            case .export:
-                                HStack {
-                                    Text("HEIF 质量").font(.subheadline)
-                                    Spacer()
-                                    Picker("HEIF 质量", selection: Binding(get: { d.outputQuality }, set: { d.heifQuality = $0 })) {
-                                        ForEach(HEIFQuality.allCases, id: \.self) { Text($0.label).tag($0) }
-                                    }
-                                    .labelsHidden()
-                                    .accessibilityIdentifier("heifQuality")
-                                }
-                                Toggle("输出 HDR（实时 EDR 预览）", isOn: $d.hdr).font(.subheadline)
-                                if d.hdr { HDRControl(settings: $d) }
-                                Divider().opacity(0.25)
-                                Toggle("添加照片水印", isOn: Binding(get: { d.watermarkEnabled }, set: { d.watermark = $0 })).font(.subheadline)
-                                if d.watermarkEnabled {
-                                    HStack {
-                                        Text("水印风格").font(.subheadline)
-                                        Spacer()
-                                        Picker("水印风格", selection: Binding(get: { d.watermarkStyle ?? .overlay }, set: { d.watermarkStyle = $0 })) {
-                                            ForEach(WatermarkStyle.allCases) { Text($0.title).tag($0) }
-                                        }
-                                        .labelsHidden()
-                                    }
-                                    HStack {
-                                        Text("水印位置").font(.subheadline)
-                                        Spacer()
-                                        Picker("水印位置", selection: Binding(get: { d.watermarkPosition ?? .split }, set: { d.watermarkPosition = $0 })) {
-                                            ForEach(WatermarkPosition.allCases) { Text($0.title).tag($0) }
-                                        }
-                                        .labelsHidden()
-                                    }
-                                    HStack {
-                                        Text("水印字体").font(.subheadline)
-                                        Spacer()
-                                        Picker("水印字体", selection: Binding(get: { d.watermarkFont ?? .sans }, set: { d.watermarkFont = $0 })) {
-                                            ForEach(WatermarkFont.allCases) { Text($0.title).tag($0) }
-                                        }
-                                        .labelsHidden()
-                                    }
-                                    PLSliderRow(
-                                        title: "字号大小",
-                                        value: Binding(get: { d.watermarkScale ?? 1.0 }, set: { d.watermarkScale = $0 }),
-                                        range: 0.7...1.5,
-                                        step: 0.05,
-                                        format: { "\(Int(($0 * 100).rounded()))%" }
-                                    )
-                                    Toggle("显示机型", isOn: Binding(get: { d.watermarkShowDevice ?? true }, set: { d.watermarkShowDevice = $0 })).font(.subheadline)
-                                    Toggle("显示 EXIF 参数", isOn: Binding(get: { d.watermarkShowExif ?? true }, set: { d.watermarkShowExif = $0 })).font(.subheadline)
-                                    Toggle("显示拍摄时间", isOn: Binding(get: { d.watermarkShowDate ?? false }, set: { d.watermarkShowDate = $0 })).font(.subheadline)
-                                }
-                                Divider().opacity(0.25)
-                                Toggle("同时存入相册", isOn: $d.saveToPhotos).font(.subheadline)
-                            }
-                        }
-                        .padding(14)
-                    }
-                    .frame(height: 230)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    panel(height: height, distance: distance)
+                        .frame(height: height + 112)
                 }
-                .zIndex(2)
-            } else if shot.hasRaw {
-                Button("再次冲洗 RAW") {
-                    d = activeVersion?.recipe?.settings ?? shot.recipe?.settings ?? DevelopSettings()
-                    edit = true
-                }
-                .font(.subheadline.weight(.semibold))
-                .buttonStyle(.glassProminent)
-                .tint(.yellow)
-                .foregroundStyle(.black)
-                .accessibilityIdentifier("editRaw")
-            } else {
-                Text("没有配套 DNG，仅可查看成片").font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 10).padding(.bottom, 6)
+                .offset(y: entered ? offset : distance + 90)
+                .opacity(entered ? 1 : 0)
             }
+            .clipped()
         }
-        .padding(.horizontal)
-        .padding(.bottom, 8)
+        .overlay(alignment: .top) {
+            Rectangle().fill(.ultraThinMaterial)
+                .background {
+                    if let headerTint {
+                        Image(uiImage: headerTint).resizable().scaledToFill().opacity(0.52)
+                    }
+                }
+                .frame(height: 130).clipped()
+                .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
+        }
         .background(Color.black.ignoresSafeArea())
         .tint(.yellow)
         .disabled(saving)
         .navigationBarBackButtonHidden(saving)
-        .navigationTitle(edit ? "RAW 冲洗" : (activeVersion?.label ?? "成片")).navigationBarTitleDisplayMode(.inline)
-        .toolbar { ShareLink(item: currentURL) { Label("分享原片", systemImage: "square.and.arrow.up") } }
-        .onAppear {
-            if versions.isEmpty {
-                versions = shot.versions.isEmpty ? [ShotVersion(url: shot.id, label: "原片", order: 1)] : shot.versions
-                activeVersionURL = versions.last?.url ?? shot.id
-            }
-            if startEditing && !edit && shot.hasRaw {
-                d = activeVersion?.recipe?.settings ?? shot.recipe?.settings ?? DevelopSettings()
-                edit = true
+        .navigationTitle("RAW 冲洗")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let savedURL, savedSettings == d {
+                    ShareLink(item: savedURL) { Label("分享新成片", systemImage: "square.and.arrow.up") }
+                } else {
+                    Button("保存新版本") { save() }
+                        .disabled(loading || rendered == nil || saving || before)
+                        .accessibilityIdentifier("saveCopy")
+                }
             }
         }
-        .task(id: currentURL) {
-            let url = currentURL
-            original = await Task.detached(priority: .userInitiated) {
-                HDRLoader.loadHDR(from: url, maxSide: 2400)
+        .task {
+            guard !ready else { return }
+            headerTint = HDRLoader.cachedThumbnail(initialURL)
+            original = headerTint
+            let version = shot.versions.first { $0.url == initialURL }
+            let recipe = version?.recipe ?? shot.recipe
+            missingRecipe = recipe == nil
+            isFront = recipe?.front ?? shot.baseStemName.contains("_front")
+            baseline = recipe?.settings ?? DevelopSettings()
+            d = baseline
+            ready = true
+            await Task.yield()
+            withAnimation(motion) { entered = true }
+            let image = await Task.detached(priority: .userInitiated) {
+                HDRLoader.loadHDR(from: initialURL, maxSide: 2400)
             }.value
-            if original == nil { message = "无法读取成片" }
+            if !Task.isCancelled, let image { original = image; if headerTint == nil { headerTint = image } }
         }
-        .task(id: edit ? d : nil) {
-            guard edit else { return }
+        .task(id: ready ? d : nil) {
+            guard ready else { return }
             loading = true
             message = ""
             let settings = d
-            try? await Task.sleep(for: .milliseconds(45))
+            try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled else { return }
             let image = try? await Renderer.shared.render(shot, settings)
             guard !Task.isCancelled else { return }
             rendered = image
             if image == nil { message = "无法显影，请检查 DNG 与包围曝光副帧" }
             loading = false
+        }
+    }
+
+    private func panel(height: CGFloat, distance: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            HStack {
+                Button(before ? "查看调整" : "查看原片") { before.toggle() }
+                    .disabled(original == nil || rendered == nil)
+                Spacer()
+                if loading { ProgressView().controlSize(.small) }
+                Button("重置") { d = baseline; before = false }
+            }
+            .font(.subheadline.weight(.medium)).buttonStyle(.borderless)
+            .frame(height: 40)
+            .overlay {
+                Button { withAnimation(motion) { collapsed.toggle() } } label: {
+                    Image(systemName: collapsed ? "chevron.up" : "chevron.down")
+                        .font(.footnote.bold()).frame(width: 96, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(collapsed ? "展开调节面板" : "收起调节面板")
+            }
+            .contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                .updating($pull) { value, state, _ in state = value.translation.height }
+                .onEnded { value in
+                    let dy = value.predictedEndTranslation.height
+                    withAnimation(motion) {
+                        if abs(dy) > distance * 0.18 { collapsed = dy > 0 }
+                    }
+                })
+            Picker("分组", selection: $tab) {
+                ForEach(EditTab.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            ScrollView {
+                VStack(spacing: 15) {
+                    if missingRecipe {
+                        Text("旧版 DNG 没有配方，按全幅默认参数冲洗。").font(.caption)
+                    }
+                    adjustments
+                }.padding(.vertical, 4)
+            }
+            .frame(height: height)
+            .id(tab)
+            .scrollIndicators(.hidden)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 10)
+        .glassEffect(.regular.tint(.black.opacity(0.22)), in: .rect(cornerRadius: 30))
+    }
+
+    private func optionalTone(_ value: Binding<Float?>) -> Binding<Float> {
+        Binding(get: { value.wrappedValue ?? 0 }, set: { value.wrappedValue = $0 })
+    }
+
+    private var toneValue: Binding<Float> {
+        switch tone {
+        case .exposure: $d.exposure
+        case .highlights: optionalTone($d.highlightEV)
+        case .shadows: optionalTone($d.shadowEV)
+        case .whites: optionalTone($d.whiteEV)
+        case .blacks: optionalTone($d.blackEV)
+        case .contrast: $d.contrast
+        case .saturation: $d.saturation
+        }
+    }
+
+    private var toneControls: some View {
+        let range: ClosedRange<Float> = tone == .exposure ? -3...3 : (tone == .saturation ? 0...2 : -1...1)
+        let value = toneValue
+        let ev = tone != .contrast && tone != .saturation
+        return VStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Tone.allCases, id: \.self) { item in
+                        Button(item.rawValue) { tone = item }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(item == tone ? .black : .white)
+                            .padding(.horizontal, 11).padding(.vertical, 7)
+                            .background(item == tone ? Color.yellow : .white.opacity(0.1), in: Capsule())
+                            .accessibilityAddTraits(item == tone ? .isSelected : [])
+                    }
+                }.buttonStyle(.plain)
+            }
+            HStack {
+                Text(tone.rawValue)
+                Spacer()
+                Text(ev ? String(format: "%+.2f EV", value.wrappedValue) :
+                     String(format: "%+.0f", value.wrappedValue * 100)).monospacedDigit()
+            }.font(.subheadline)
+            HStack(spacing: 8) {
+                Button { value.wrappedValue = max(range.lowerBound, value.wrappedValue - 0.01) } label: {
+                    Image(systemName: "minus").frame(width: 32, height: 36)
+                }.accessibilityLabel("降低" + tone.rawValue)
+                Slider(value: value, in: range, step: 0.01).accessibilityLabel(tone.rawValue)
+                Button { value.wrappedValue = min(range.upperBound, value.wrappedValue + 0.01) } label: {
+                    Image(systemName: "plus").frame(width: 32, height: 36)
+                }.accessibilityLabel("提高" + tone.rawValue)
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    @ViewBuilder private var adjustments: some View {
+        switch tab {
+        case .tone:
+            toneControls
+            HStack {
+                Text("影像风格").font(.subheadline)
+                Spacer()
+                Picker("影像风格", selection: $d.look) {
+                    ForEach(Look.choices) { Text($0.label).tag($0) }
+                }
+                .labelsHidden()
+            }
+        case .detail:
+            HighlightControls(settings: $d, front: isFront, includeDefringe: false)
+            Toggle("自适应降噪与高光保护", isOn: $d.adaptive).font(.subheadline)
+            PLSliderRow(title: "明度降噪", value: $d.luminanceNR, range: 0...1, step: 0.01, format: { "\(Int(($0 * 100).rounded()))" })
+            PLSliderRow(title: "色彩降噪", value: $d.colorNR, range: 0...1, step: 0.01, format: { "\(Int(($0 * 100).rounded()))" })
+            PLSliderRow(title: "锐化", value: $d.sharpness, range: 0...1, step: 0.01, format: { "\(Int(($0 * 100).rounded()))" })
+            Toggle("自动去色边", isOn: Binding(get: { d.defringe ?? false }, set: { d.defringe = $0 })).font(.subheadline)
+            PLSliderRow(title: "颗粒", value: $d.grain, range: 0...1, step: 0.01, format: { "\(Int(($0 * 100).rounded()))" })
+        case .export:
+            HStack {
+                Text("HEIF 质量").font(.subheadline)
+                Spacer()
+                Picker("HEIF 质量", selection: Binding(get: { d.outputQuality }, set: { d.heifQuality = $0 })) {
+                    ForEach(HEIFQuality.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .labelsHidden()
+                .accessibilityIdentifier("heifQuality")
+            }
+            Toggle("输出 HDR（实时 EDR 预览）", isOn: $d.hdr).font(.subheadline)
+            if d.hdr { HDRControl(settings: $d) }
+            Divider().opacity(0.25)
+            Toggle("添加照片水印", isOn: Binding(get: { d.watermarkEnabled }, set: { d.watermark = $0 })).font(.subheadline)
+            if d.watermarkEnabled {
+                HStack {
+                    Text("水印风格").font(.subheadline)
+                    Spacer()
+                    Picker("水印风格", selection: Binding(get: { d.watermarkStyle ?? .overlay }, set: { d.watermarkStyle = $0 })) {
+                        ForEach(WatermarkStyle.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                }
+                HStack {
+                    Text("水印位置").font(.subheadline)
+                    Spacer()
+                    Picker("水印位置", selection: Binding(get: { d.watermarkPosition ?? .split }, set: { d.watermarkPosition = $0 })) {
+                        ForEach(WatermarkPosition.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                }
+                HStack {
+                    Text("水印字体").font(.subheadline)
+                    Spacer()
+                    Picker("水印字体", selection: Binding(get: { d.watermarkFont ?? .sans }, set: { d.watermarkFont = $0 })) {
+                        ForEach(WatermarkFont.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                }
+                PLSliderRow(
+                    title: "字号大小",
+                    value: Binding(get: { d.watermarkScale ?? 1.0 }, set: { d.watermarkScale = $0 }),
+                    range: 0.7...1.5,
+                    step: 0.01,
+                    format: { "\(Int(($0 * 100).rounded()))%" }
+                )
+                Toggle("显示机型", isOn: Binding(get: { d.watermarkShowDevice ?? true }, set: { d.watermarkShowDevice = $0 })).font(.subheadline)
+                Toggle("显示 EXIF 参数", isOn: Binding(get: { d.watermarkShowExif ?? true }, set: { d.watermarkShowExif = $0 })).font(.subheadline)
+                Toggle("显示拍摄时间", isOn: Binding(get: { d.watermarkShowDate ?? false }, set: { d.watermarkShowDate = $0 })).font(.subheadline)
+            }
+            Divider().opacity(0.25)
+            Toggle("保存新版本时也存入系统相册", isOn: $d.saveToPhotos).font(.subheadline)
         }
     }
 
@@ -2078,10 +2203,9 @@ private struct Review: View {
             message = res.message
             saving = false
             if let newURL {
-                let nextOrder = (versions.map(\.order).max() ?? 1) + 1
-                versions.append(ShotVersion(url: newURL, label: "v\(nextOrder)", order: nextOrder))
-                activeVersionURL = newURL
-                onVersionsChanged()
+                savedURL = newURL
+                savedSettings = d
+                onVersionsChanged(newURL)
             }
         }
     }

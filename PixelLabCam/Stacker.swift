@@ -14,6 +14,7 @@ enum PLKernels {
     static let shadow = library.flatMap { try? CIKernel(functionName: "plShadowClean", fromMetalLibraryData: $0) }
     static let logLuma: CIKernel? = library.flatMap { try? CIKernel(functionName: "plLogLuma", fromMetalLibraryData: $0) }
     static let tone: CIKernel? = library.flatMap { try? CIKernel(functionName: "plNaturalTone", fromMetalLibraryData: $0) }
+    static let zones = library.flatMap { try? CIKernel(functionName: "plToneZones", fromMetalLibraryData: $0) }
     static let finish: CIKernel? = library.flatMap { try? CIKernel(functionName: "plFinish", fromMetalLibraryData: $0) }
     static let carry: CIKernel? = library.flatMap { try? CIKernel(functionName: "plCarryHeadroom", fromMetalLibraryData: $0) }
     static let appleGainMap: CIKernel? = library.flatMap { try? CIKernel(functionName: "plAppleGainMap", fromMetalLibraryData: $0) }

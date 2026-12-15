@@ -84,6 +84,16 @@ float4 plDefringe(sampler src, destination dest) {
     return float4(center.rgb + (delta - dot(delta, w)) * amount, center.a);
 }
 
+// Blend EV offsets in log luminance. A shared multiplier preserves hue and HDR headroom.
+float4 plToneZones(sample_t src, float blacks, float shadows, float highlights, float whites) {
+    float y = max(dot(src.rgb, float3(0.2290, 0.6917, 0.0793)), 0.000001);
+    float stop = log2(y / 0.18);
+    float low = mix(blacks, shadows, smoothstep(-5.0, -2.5, stop));
+    float high = mix(highlights, whites, smoothstep(2.0, 4.5, stop));
+    float ev = low * (1.0 - smoothstep(-2.5, 0.0, stop)) + high * smoothstep(0.0, 2.0, stop);
+    return float4(src.rgb * exp2(ev), src.a);
+}
+
 // Work in linear Display P3. Limit detail to coherent edges outside deep shadows.
 float4 plFinish(sample_t src, sample_t low, float strength, float amount, float adaptive) {
     float3 w = float3(0.2290, 0.6917, 0.0793);
