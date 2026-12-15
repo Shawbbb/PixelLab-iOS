@@ -1988,16 +1988,19 @@ struct Review: View {
             let distance = expandedHeight - Self.compactHeight
             let progress = draggedPosition ?? (collapsed ? 1 : 0)
             let panelHeight = expandedHeight - distance * progress
-            let width = geo.size.width
+            // Equal side and bottom insets keep the floating glass concentric
+            // with the display. The full height already includes the safe area.
+            let panelInset: CGFloat = 12
+            let width = geo.size.width - 2 * panelInset
             let panelShape = ConcentricRectangle(uniformTopCorners: 28,
-                                                  uniformBottomCorners: .concentric(minimum: 27))
+                                                  uniformBottomCorners: .concentric)
             ZStack(alignment: .bottom) {
                 Color.black
                 RAWPreview(image: (before ? original : rendered) ?? original, url: initialURL,
                            top: insets.top) {
                     floatingControls
                 }
-                .frame(width: geo.size.width, height: max(1, full - panelHeight - 8))
+                .frame(width: geo.size.width, height: max(1, full - panelInset - panelHeight - 8))
                 .frame(maxHeight: .infinity, alignment: .top)
                 .opacity(entered ? 1 : 0)
 
@@ -2014,6 +2017,7 @@ struct Review: View {
                         .clipShape(panelShape)
                         .glassEffect(.regular, in: panelShape)
                 }
+                .padding(.bottom, panelInset)
                 .offset(y: entered ? 0 : distance + 100)
                 .opacity(entered ? 1 : 0)
             }
@@ -2161,7 +2165,7 @@ struct Review: View {
             .allowsHitTesting(!collapsed && !draggingPanel)
             .accessibilityHidden(collapsed)
         }
-        .padding(.horizontal, 24).padding(.vertical, 7)
+        .padding(.horizontal, 18).padding(.vertical, 7)
     }
 
     private func optionalTone(_ value: Binding<Float?>) -> Binding<Float> {

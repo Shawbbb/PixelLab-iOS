@@ -625,7 +625,7 @@ extension ImagingTests {
         XCTAssertGreaterThan(large.bounds.height, expandedHeight)
         XCTAssertTrue(large.topEdgeEffect.isHidden)
         let bottomGap = window.bounds.maxY - large.convert(large.bounds, to: window).maxY
-        XCTAssertEqual(bottomGap, 80 + 8, accuracy: 1)
+        XCTAssertEqual(bottomGap, 80 + 8 + 12, accuracy: 1)
     }
 }
 
