@@ -600,10 +600,30 @@ extension ImagingTests {
         XCTAssertEqual(photo.bounds.width, window.bounds.width, accuracy: 1)
         let canvas = try XCTUnwrap(photo.viewForZooming(in: photo))
         XCTAssertTrue(photo.bounds.insetBy(dx: -1, dy: -1).contains(canvas.frame))
+        XCTAssertGreaterThan(photo.contentInset.top, 44)
+        XCTAssertTrue(photo.topEdgeEffect.isHidden)
+        XCTAssertGreaterThanOrEqual(canvas.frame.minY - photo.contentOffset.y, photo.contentInset.top - 1)
+        let expandedHeight = photo.bounds.height
         photo.setZoomScale(2, animated: false)
+        photo.contentOffset.y = 100
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(photo.topEdgeEffect.isHidden)
         photo.bounds.size.height += 100
         photo.layoutIfNeeded()
         XCTAssertEqual(photo.zoomScale, 2)
+        photo.setZoomScale(1, animated: false)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(photo.topEdgeEffect.isHidden)
+        let compact = UIHostingController(rootView: NavigationStack {
+            Review(shot: shot, initialURL: shot.displayURL, onVersionsChanged: { _ in }, collapsed: true)
+        }.preferredColorScheme(.dark))
+        compact.view.frame = window.bounds
+        window.addSubview(compact.view)
+        defer { compact.view.removeFromSuperview() }
+        try await Task.sleep(for: .seconds(1))
+        let large = try XCTUnwrap(preview(compact.view))
+        XCTAssertGreaterThan(large.bounds.height, expandedHeight)
+        XCTAssertTrue(large.topEdgeEffect.isHidden)
     }
 }
 

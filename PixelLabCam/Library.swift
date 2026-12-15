@@ -12,14 +12,62 @@ extension Look {
 
 // Keep pan/zoom on UIKit's scrolling path. Only a one-finger pull at fit
 // scale sends interactive dismissal progress back to the SwiftUI pager.
-private struct ZoomPhoto: UIViewRepresentable {
-    let image: UIImage
+private struct RAWPreview<Controls: View>: UIViewRepresentable {
+    let image: UIImage?
     let url: URL
+    let top: CGFloat
+    @ViewBuilder var controls: () -> Controls
 
-    func makeUIView(context: Context) -> PhotoScrollView { PhotoScrollView() }
+    final class Surface: UIView {
+        let photo = PhotoScrollView()
+        let header: UIView & UIContentView
+        let edge = UIScrollEdgeElementContainerInteraction()
+        var top: CGFloat = 0
 
-    func updateUIView(_ view: PhotoScrollView, context: Context) {
-        view.configure(image, url: url, viewport: nil, hdrAmount: 1, onPull: nil)
+        init(header: UIView & UIContentView) {
+            self.header = header
+            super.init(frame: .zero)
+            backgroundColor = .black
+            addSubview(photo)
+            addSubview(header)
+            photo.topEdgeEffect.style = .soft
+            photo.topEdgeEffect.isHidden = true
+            edge.scrollView = photo
+            edge.edge = .top
+            header.addInteraction(edge)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            photo.frame = bounds
+            header.frame = CGRect(x: 0, y: top, width: bounds.width, height: 48)
+            let inset = header.frame.maxY + 6
+            if photo.contentInset.top != inset {
+                photo.contentInset.top = inset
+                if photo.atRest { photo.contentOffset.y = -inset }
+            }
+        }
+    }
+
+    private var configuration: some UIContentConfiguration {
+        UIHostingConfiguration { controls() }.margins(.all, 0)
+    }
+
+    func makeUIView(context: Context) -> Surface {
+        Surface(header: configuration.makeContentView())
+    }
+
+    func updateUIView(_ surface: Surface, context: Context) {
+        surface.header.configuration = configuration
+        if surface.top != top {
+            surface.top = top
+            surface.setNeedsLayout()
+        }
+        if let image {
+            surface.photo.configure(image, url: url, viewport: nil, hdrAmount: 1, onPull: nil)
+        }
     }
 }
 
@@ -118,7 +166,7 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
               let photo = hdr.image?.size, photo.width > 0, photo.height > 0 else { return }
         lastSize = size
 
-        let area = viewport ?? size
+        let area = viewport ?? CGSize(width: size.width, height: max(1, size.height - contentInset.top))
         let fit = min(area.width / photo.width, area.height / photo.height)
         let fitted = CGSize(width: min(size.width, photo.width * fit),
                             height: min(size.height, photo.height * fit))
@@ -132,13 +180,25 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
         }
         canvas.bounds = CGRect(origin: .zero, size: fitted)
         contentSize = canvas.frame.size
+        if contentInset.top > 0 && atRest && contentOffset.y != -contentInset.top {
+            contentOffset.y = -contentInset.top
+        }
         centerPhoto()
     }
 
     private func centerPhoto() {
         let center = CGPoint(x: max(bounds.width, contentSize.width) / 2,
-                             y: max(bounds.height, contentSize.height) / 2)
+                             y: max(bounds.height - contentInset.top, contentSize.height) / 2)
         if canvas.center != center { canvas.center = center }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard contentInset.top > 0 else { return }
+        // At fit the controls sit over pure black. Only the real, panned
+        // image can contribute to the system's soft scroll edge.
+        let hidden = canvas.frame.minY - contentOffset.y >= contentInset.top - 0.5 ||
+            zoomScale <= minimumZoomScale
+        if topEdgeEffect.isHidden != hidden { topEdgeEffect.isHidden = hidden }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
@@ -156,6 +216,7 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerPhoto()
+        if contentInset.top > 0 { scrollViewDidScroll(self) }
         // Consume horizontal drags even when a zoomed portrait still fits across.
         let enlarged = zoomScale > minimumZoomScale
         if alwaysBounceHorizontal != enlarged { alwaysBounceHorizontal = enlarged }
@@ -1894,7 +1955,7 @@ struct Review: View {
     @State private var baseline = DevelopSettings()
     @State private var tab: EditTab = .tone
     @State private var tone: Tone = .exposure
-    @State private var headerTint: UIImage?
+    @Environment(\.dismiss) private var dismiss
     private enum Tone: String, CaseIterable {
         case exposure = "曝光", highlights = "高光", shadows = "阴影", whites = "白色色阶", blacks = "黑色色阶"
         case contrast = "对比度", saturation = "饱和度"
@@ -1906,7 +1967,7 @@ struct Review: View {
     @State private var loading = true
     @State private var ready = false
     @State private var entered = false
-    @State private var collapsed = false
+    @State var collapsed = false
     @GestureState(resetTransaction: Transaction(animation: .easeInOut(duration: 0.26))) private var pull: CGFloat = 0
     @State private var message = ""
     @State private var savedURL: URL?
@@ -1918,67 +1979,53 @@ struct Review: View {
 
     var body: some View {
         GeometryReader { geo in
-            let height = min(188, max(110, geo.size.height * 0.245))
-            let distance = height + 52
+            let insets = geo.safeAreaInsets
+            let full = geo.size.height + insets.top + insets.bottom
+            let height = min(188, max(110, geo.size.height * 0.23))
+            let distance = height + 58
             let offset = min(distance, max(0, (collapsed ? distance : 0) + pull))
-            let available = max(1, geo.size.height - height - 126 + offset)
+            let progress = offset / distance
+            let bottom = max(8, insets.bottom)
+            let panelHeight = height + 112 - offset
+            let width = geo.size.width - 24
             ZStack(alignment: .bottom) {
                 Color.black
-                if let image = (before ? original : rendered) ?? original {
-                    ZoomPhoto(image: image, url: initialURL)
-                        .frame(width: geo.size.width, height: available)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .opacity(entered ? 1 : 0)
+                RAWPreview(image: (before ? original : rendered) ?? original, url: initialURL,
+                           top: insets.top) {
+                    floatingControls
                 }
+                .frame(width: geo.size.width, height: max(1, full - bottom - panelHeight - 8))
+                .frame(maxHeight: .infinity, alignment: .top)
+                .opacity(entered ? 1 : 0)
+
                 VStack(spacing: 8) {
                     if !message.isEmpty {
                         Text(message).font(.caption.weight(.medium))
                             .padding(.horizontal, 14).padding(.vertical, 7)
                             .glassEffect(.regular, in: .capsule)
                     }
-                    panel(height: height, distance: distance)
-                        .frame(height: height + 112)
+                    panel(height: height, distance: distance, progress: progress)
+                        .frame(width: width, height: height + 112, alignment: .top)
+                        .frame(width: width - (width - 112) * progress, height: panelHeight, alignment: .top)
+                        .contentShape(.rect(cornerRadius: 28))
+                        .clipShape(.rect(cornerRadius: 28))
+                        .glassEffect(.regular, in: .rect(cornerRadius: 28))
                 }
-                .padding(.horizontal, 10).padding(.bottom, 6)
-                .offset(y: entered ? offset : distance + 90)
+                .padding(.bottom, bottom)
+                .offset(y: entered ? 0 : distance + 100)
                 .opacity(entered ? 1 : 0)
             }
-            .clipped()
-        }
-        .overlay(alignment: .top) {
-            Rectangle().fill(.ultraThinMaterial)
-                .background {
-                    if let headerTint {
-                        Image(uiImage: headerTint).resizable().scaledToFill().opacity(0.52)
-                    }
-                }
-                .frame(height: 130).clipped()
-                .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
-                .ignoresSafeArea(edges: .top)
-                .allowsHitTesting(false)
+            .frame(width: geo.size.width, height: full)
+            .ignoresSafeArea(.container, edges: .vertical)
         }
         .background(Color.black.ignoresSafeArea())
         .tint(.yellow)
         .disabled(saving)
-        .navigationBarBackButtonHidden(saving)
-        .navigationTitle("RAW 冲洗")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if let savedURL, savedSettings == d {
-                    ShareLink(item: savedURL) { Label("分享新成片", systemImage: "square.and.arrow.up") }
-                } else {
-                    Button("保存新版本") { save() }
-                        .disabled(loading || rendered == nil || saving || before)
-                        .accessibilityIdentifier("saveCopy")
-                }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar, .bottomBar)
+        .navigationBarBackButtonHidden()
         .task {
             guard !ready else { return }
-            headerTint = HDRLoader.cachedThumbnail(initialURL)
-            original = headerTint
+            original = HDRLoader.cachedThumbnail(initialURL)
             let version = shot.versions.first { $0.url == initialURL }
             let recipe = version?.recipe ?? shot.recipe
             missingRecipe = recipe == nil
@@ -1991,7 +2038,7 @@ struct Review: View {
             let image = await Task.detached(priority: .userInitiated) {
                 HDRLoader.loadHDR(from: initialURL, maxSide: 2400)
             }.value
-            if !Task.isCancelled, let image { original = image; if headerTint == nil { headerTint = image } }
+            if !Task.isCancelled, let image { original = image }
         }
         .task(id: ready ? d : nil) {
             guard ready else { return }
@@ -2008,7 +2055,32 @@ struct Review: View {
         }
     }
 
-    private func panel(height: CGFloat, distance: CGFloat) -> some View {
+    private var floatingControls: some View {
+        HStack {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left").font(.headline)
+            }
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("返回照片")
+            Spacer()
+            if let savedURL, savedSettings == d {
+                ShareLink(item: savedURL) { Label("分享新成片", systemImage: "square.and.arrow.up") }
+            } else {
+                Button("保存新版本") { save() }
+                    .font(.subheadline.weight(.semibold))
+                    .disabled(loading || rendered == nil || before)
+                    .accessibilityIdentifier("saveCopy")
+            }
+        }
+        .buttonStyle(.glass)
+        .controlSize(.large)
+        .tint(.white)
+        .disabled(saving)
+        .padding(.horizontal, 16)
+        .preferredColorScheme(.dark)
+    }
+
+    private func panel(height: CGFloat, distance: CGFloat, progress: CGFloat) -> some View {
         VStack(spacing: 10) {
             HStack {
                 Button(before ? "查看调整" : "查看原片") { before.toggle() }
@@ -2019,42 +2091,48 @@ struct Review: View {
             }
             .font(.subheadline.weight(.medium)).buttonStyle(.borderless)
             .frame(height: 40)
+            .opacity(max(0, 1 - progress * 2))
+            .accessibilityHidden(collapsed)
             .overlay {
-                Button { withAnimation(motion) { collapsed.toggle() } } label: {
-                    Image(systemName: collapsed ? "chevron.up" : "chevron.down")
-                        .font(.footnote.bold()).frame(width: 96, height: 40)
-                        .contentShape(Rectangle())
+                Capsule()
+                    .fill(.white.opacity(0.56))
+                    .frame(width: 42, height: 5)
+                    .frame(width: 112, height: 48)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                        .updating($pull) { value, state, _ in state = value.translation.height }
+                        .onEnded { value in
+                            let projected = (collapsed ? distance : 0) + value.predictedEndTranslation.height
+                            withAnimation(motion) { collapsed = projected > distance / 2 }
+                        })
+                    .onTapGesture { withAnimation(motion) { collapsed.toggle() } }
+                    .accessibilityElement()
+                    .accessibilityLabel(collapsed ? "展开调节面板" : "收起调节面板")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { withAnimation(motion) { collapsed.toggle() } }
+            }
+            VStack(spacing: 10) {
+                Picker("分组", selection: $tab) {
+                    ForEach(EditTab.allCases) { Text($0.rawValue).tag($0) }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(collapsed ? "展开调节面板" : "收起调节面板")
+                .pickerStyle(.segmented)
+                ScrollView {
+                    VStack(spacing: 15) {
+                        if missingRecipe {
+                            Text("旧版 DNG 没有配方，按全幅默认参数冲洗。").font(.caption)
+                        }
+                        adjustments
+                    }.padding(.vertical, 4)
+                }
+                .frame(height: height)
+                .id(tab)
+                .scrollIndicators(.hidden)
             }
-            .contentShape(Rectangle())
-            .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .global)
-                .updating($pull) { value, state, _ in state = value.translation.height }
-                .onEnded { value in
-                    let dy = value.predictedEndTranslation.height
-                    withAnimation(motion) {
-                        if abs(dy) > distance * 0.18 { collapsed = dy > 0 }
-                    }
-                })
-            Picker("分组", selection: $tab) {
-                ForEach(EditTab.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            ScrollView {
-                VStack(spacing: 15) {
-                    if missingRecipe {
-                        Text("旧版 DNG 没有配方，按全幅默认参数冲洗。").font(.caption)
-                    }
-                    adjustments
-                }.padding(.vertical, 4)
-            }
-            .frame(height: height)
-            .id(tab)
-            .scrollIndicators(.hidden)
+            .opacity(1 - progress)
+            .allowsHitTesting(!collapsed)
+            .accessibilityHidden(collapsed)
         }
-        .padding(.horizontal, 18).padding(.vertical, 10)
-        .glassEffect(.regular.tint(.black.opacity(0.22)), in: .rect(cornerRadius: 30))
+        .padding(.horizontal, 18).padding(.vertical, 7)
     }
 
     private func optionalTone(_ value: Binding<Float?>) -> Binding<Float> {
