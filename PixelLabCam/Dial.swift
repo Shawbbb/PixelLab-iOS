@@ -120,7 +120,7 @@ struct DialRuler: View {
             let half = Int(size.width / tickSpacing / 2) + 2
             let first = max(0, Int(pos.rounded(.down)) - half), last = min(spec.steps, Int(pos.rounded(.up)) + half)
             let denom = max(1.0, Double(spec.steps))
-            if first <= last {
+            if spec.steps > 0, first <= last {
                 for i in first...last {
                     let x = mid + (CGFloat(i) - pos) * tickSpacing
                     let k = ((i - spec.majorOffset) % spec.major + spec.major) % spec.major
@@ -155,15 +155,31 @@ struct DialRuler: View {
                              startPoint: .leading, endPoint: .trailing))
         .onDisappear {
             coast?.cancel()
+            coast = nil
             bridge?.detach(id: bridgeID)
+            #if DEBUG
+            DialBench.shared.drive = nil
+            #endif
+        }
+        .onChange(of: active) { _, isActive in
+            if !isActive { coast?.cancel(); coast = nil }
+        }
+        .onChange(of: tick) { _, newTick in
+            if dragBase == nil, coast != nil, newTick != lastSent {
+                coast?.cancel(); coast = nil
+            }
         }
         .onAppear {
             if !bridgeKey.isEmpty {
                 bridge?.attach(key: bridgeKey, id: bridgeID, onDrag: { dragChanged($0, startTick: $1) }, onEnd: { dragEnded(velocity: $0, onSettled: $1) })
             }
-            DialBench.shared.drive = { tr in
-                if let tr { dragChanged(tr) } else { dragEnded(velocity: -1800) }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-PLBench") {
+                DialBench.shared.drive = { tr in
+                    if let tr { dragChanged(tr) } else { dragEnded(velocity: -1800) }
+                }
             }
+            #endif
         }
     }
 
@@ -192,12 +208,17 @@ struct DialRuler: View {
                 guard abs(v) > 8 else { settle(); onSettled?(); return }
                 coast = Task { @MainActor in
                     var vel = v, p = offset
-                    let dt: CGFloat = 1.0 / 120
+                    var lastTime = CACurrentMediaTime()
                     while abs(vel) > 3, !Task.isCancelled {
-                        p += vel * dt; vel *= 0.94
+                        try? await Task.sleep(nanoseconds: 8_333_333)
+                        guard !Task.isCancelled else { break }
+                        let now = CACurrentMediaTime()
+                        let dt = CGFloat(min(max(now - lastTime, 1.0 / 240.0), 1.0 / 20.0))
+                        lastTime = now
+                        p += vel * dt
+                        vel *= pow(0.94, dt * 120.0)
                         if p <= 0 || p >= CGFloat(spec.steps) { p = min(max(p, 0), CGFloat(spec.steps)); break }
                         set(p, final: false)
-                        try? await Task.sleep(nanoseconds: 8_333_333)
                     }
                     guard !Task.isCancelled else { return }
                     offset = p
@@ -221,7 +242,11 @@ struct DialRuler: View {
 
     private func settle() {
         let t = Int(offset.rounded())
-        withAnimation(.snappy(duration: 0.18)) { offset = CGFloat(t) }
-        if t != lastSent { lastSent = t; onChange(t) }
+        offset = CGFloat(t)
+        if t != lastSent {
+            lastSent = t
+            PLHaptics.selection()
+            onChange(t)
+        }
     }
 }

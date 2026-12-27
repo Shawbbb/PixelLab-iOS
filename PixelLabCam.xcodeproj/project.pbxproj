@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0377E6341DAB563075C97BA9 /* TopBarCustomizerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19693A7DA10A1D1C06D03935 /* TopBarCustomizerSheet.swift */; };
+		04854F721183AFCA710CF5E5 /* DevelopActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4D3D419D352102FC7BCE0F3 /* DevelopActivityAttributes.swift */; };
 		09C9B7B10DBFD4310CD6E19D /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 598488D6D4C592965CA00B42 /* OnboardingView.swift */; };
 		0A35962C4C7E4E089430F160 /* gr_negative-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = E972E53091C993D358DEFE04 /* gr_negative-film.lut */; };
 		10F66662A2EFD8C976F3CA2A /* gr_negative-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = E972E53091C993D358DEFE04 /* gr_negative-film.lut */; };
@@ -14,6 +16,7 @@
 		15FCAEBC70BA018FA257A7E7 /* gr_manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 7059C4C1E5186A8B32DE1993 /* gr_manifest.json */; };
 		162A2D783E15CA8F48AC086F /* gr_manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 7059C4C1E5186A8B32DE1993 /* gr_manifest.json */; };
 		1EE093B179F9294502ABBBED /* gr_positive-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = 6C0489CC4269A5E13823B454 /* gr_positive-film.lut */; };
+		24A11910FABC9A1ED8E6BE67 /* SettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 807AADCB671201AE2388117C /* SettingsSheet.swift */; };
 		24BD2D37E2ECB787BC7CFB92 /* OpenPixelLabIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */; };
 		25508AC93E20A4FFBC5B3858 /* gr_hi-contrast-bw.lut in Resources */ = {isa = PBXBuildFile; fileRef = B42CD700F2645755A28E768A /* gr_hi-contrast-bw.lut */; };
 		2BB4F22ACB6508C11C6FFD88 /* LICENSE-GRColorEngine.txt in Resources */ = {isa = PBXBuildFile; fileRef = DAD88DA5671E95C738C555CD /* LICENSE-GRColorEngine.txt */; };
@@ -34,7 +37,9 @@
 		5E29436E039C86901F676CE8 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41CDD2DAC823193E4807672B /* ContentView.swift */; };
 		6025643CD0645EAF667BE9D1 /* PixelLabWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 2E9112A7CE202821D77DD11D /* PixelLabWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		62EF16AC516A1AB17E4EF9AD /* Dial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E47163B6F60951272305628 /* Dial.swift */; };
+		65E384E632392DA035A4E8B4 /* TouchRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C253D3A4C83F6F51FDC0D039 /* TouchRecorder.swift */; };
 		66A7A898750CAD74B7E27F1D /* gr_vivid.lut in Resources */ = {isa = PBXBuildFile; fileRef = C640D8A2C763ED5BF8D46370 /* gr_vivid.lut */; };
+		6B554E8E8074827DF773D879 /* TopBarCustomizerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19693A7DA10A1D1C06D03935 /* TopBarCustomizerSheet.swift */; };
 		70602B2025F079578694F8FF /* LivePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD238DF28C74B124FFEF7A6 /* LivePreview.swift */; };
 		80EE79641CE8EBDB907CEAC7 /* gr_vivid.lut in Resources */ = {isa = PBXBuildFile; fileRef = C640D8A2C763ED5BF8D46370 /* gr_vivid.lut */; };
 		81667DC5DE447F40438D244D /* PixelLabCapture.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = E8F3EF426D145DBBFD85CE65 /* PixelLabCapture.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -43,13 +48,17 @@
 		86A6C1DE2B4423E213F8E8CE /* gr_standard.lut in Resources */ = {isa = PBXBuildFile; fileRef = 6483DFE5451F898179F4D25D /* gr_standard.lut */; };
 		8E819FEB9DBF612F6B9EE7ED /* gr_soft-monotone.lut in Resources */ = {isa = PBXBuildFile; fileRef = 37C67E061FE90C7041CAA74B /* gr_soft-monotone.lut */; };
 		90A4764F76B7DC106DEF5F79 /* CameraEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 013C91A62698FF1C9880705B /* CameraEngine.swift */; };
+		9130DC5E41AD450E50377911 /* DevelopActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4D3D419D352102FC7BCE0F3 /* DevelopActivityAttributes.swift */; };
 		945933AF47141BF3D762A10A /* gr_bleach-bypass.lut in Resources */ = {isa = PBXBuildFile; fileRef = 1C6A9CBF59E6251394F61E62 /* gr_bleach-bypass.lut */; };
 		9BF55C4EBFDEC58A7AAF8946 /* gr_cross-processing.lut in Resources */ = {isa = PBXBuildFile; fileRef = D58A1235617B4F87D6892682 /* gr_cross-processing.lut */; };
 		9D48448CCD5F822B7C3DA41C /* Kernels.metal in Sources */ = {isa = PBXBuildFile; fileRef = 890B80B272E288C546A0F5A7 /* Kernels.metal */; };
 		A2978CC751F5B7C345FBB658 /* ImagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 541839E049EFD7A76EADC1AC /* ImagingTests.swift */; };
 		A795FF43A539C8407C08E9D2 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7ACF2A4E85AAC9164F86F0E /* Model.swift */; };
+		A85A3C22E89DFD52AFD7A957 /* TouchRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C253D3A4C83F6F51FDC0D039 /* TouchRecorder.swift */; };
 		AB737DEC3A90D55C5F12DB2D /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7D6216B8EDB50A254FC7258 /* Library.swift */; };
+		AEECFFD5598B0A07C280631B /* DevelopActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4D3D419D352102FC7BCE0F3 /* DevelopActivityAttributes.swift */; };
 		B2FFB7CF7FB38EA15710E9CC /* PixelLabCaptureExtension.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D5C68F7FABD0E7D0573E81E /* PixelLabCaptureExtension.swift */; };
+		B42805D5373DFD958540908A /* StressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 822233095ED4C649EE6A25FD /* StressTests.swift */; };
 		B47A305A79459EFE0F64AC6A /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7ACF2A4E85AAC9164F86F0E /* Model.swift */; };
 		C1075E40757F33D19C944266 /* Kernels.metal in Sources */ = {isa = PBXBuildFile; fileRef = 890B80B272E288C546A0F5A7 /* Kernels.metal */; };
 		C3B06CEC01770E792AD3E595 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7D6216B8EDB50A254FC7258 /* Library.swift */; };
@@ -57,17 +66,22 @@
 		CD7CFC2E4545029EC962CB14 /* gr_positive-film.lut in Resources */ = {isa = PBXBuildFile; fileRef = 6C0489CC4269A5E13823B454 /* gr_positive-film.lut */; };
 		D03069AD5D4CF4D7EB73A695 /* gr_hdr-tone.lut in Resources */ = {isa = PBXBuildFile; fileRef = 586E95A7CCA3A2ED93C5E4C6 /* gr_hdr-tone.lut */; };
 		D32907AC3E8328E4D5EB8880 /* gr_hi-contrast-bw.lut in Resources */ = {isa = PBXBuildFile; fileRef = B42CD700F2645755A28E768A /* gr_hi-contrast-bw.lut */; };
+		DA0FD4F8EB0D029CCC4F4477 /* ViewfinderOverlays.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8D0CA0C7E55E2F7FB66C52 /* ViewfinderOverlays.swift */; };
+		DB3516B7A55F8690390D0CE9 /* CameraStates.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6015D1C2988B1965693C2F6 /* CameraStates.swift */; };
 		DB93E8CA2CD275856A37C867 /* LICENSE-GRColorEngine.txt in Resources */ = {isa = PBXBuildFile; fileRef = DAD88DA5671E95C738C555CD /* LICENSE-GRColorEngine.txt */; };
 		DC47FEAE3D0A4116E80F6688 /* gr_standard.lut in Resources */ = {isa = PBXBuildFile; fileRef = 6483DFE5451F898179F4D25D /* gr_standard.lut */; };
 		DC4A2E78DD5FDA3D7DAEA177 /* CameraEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 013C91A62698FF1C9880705B /* CameraEngine.swift */; };
 		E03B473C7C192F17B8F7E2AF /* Stacker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A91197438AF7A23DEA2FF3DD /* Stacker.swift */; };
+		E2B1956DBC69418025D8FE0D /* CameraStates.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6015D1C2988B1965693C2F6 /* CameraStates.swift */; };
 		E66DC7F969E7754EA79D3A7B /* Looks.swift in Sources */ = {isa = PBXBuildFile; fileRef = F69B94233AA3E610ABD273E8 /* Looks.swift */; };
 		EBB6A030CD3AB03353C6332C /* OpenPixelLabIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */; };
 		EDFDC46BFC4424F3C613675D /* LivePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD238DF28C74B124FFEF7A6 /* LivePreview.swift */; };
+		EE78150B1174FC81774C4221 /* ViewfinderOverlays.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8D0CA0C7E55E2F7FB66C52 /* ViewfinderOverlays.swift */; };
 		EF913267DD494E5FCC49DE24 /* DialBench.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF886AD3395514AA632772D /* DialBench.swift */; };
 		F0D7A99E15B744940F194094 /* Dial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E47163B6F60951272305628 /* Dial.swift */; };
 		F16EBD818D05AFCF3A310C63 /* Developer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D472F14BB193955C1DFF447C /* Developer.swift */; };
 		F73B459D5BABFF29D7C90405 /* gr_hard-monotone.lut in Resources */ = {isa = PBXBuildFile; fileRef = A6DD8E95CED4F155233B2241 /* gr_hard-monotone.lut */; };
+		F7AEC02BB3B3B96584908DE9 /* SettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 807AADCB671201AE2388117C /* SettingsSheet.swift */; };
 		F7BD841CD0B7672849B737E5 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 598488D6D4C592965CA00B42 /* OnboardingView.swift */; };
 		FFD167178334076926A412C3 /* OpenPixelLabIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */; };
 /* End PBXBuildFile section */
@@ -131,6 +145,7 @@
 /* Begin PBXFileReference section */
 		013C91A62698FF1C9880705B /* CameraEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraEngine.swift; sourceTree = "<group>"; };
 		0E47163B6F60951272305628 /* Dial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dial.swift; sourceTree = "<group>"; };
+		19693A7DA10A1D1C06D03935 /* TopBarCustomizerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopBarCustomizerSheet.swift; sourceTree = "<group>"; };
 		1B70106C54090AE6EA947648 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		1C6A9CBF59E6251394F61E62 /* gr_bleach-bypass.lut */ = {isa = PBXFileReference; path = "gr_bleach-bypass.lut"; sourceTree = "<group>"; };
 		2DD238DF28C74B124FFEF7A6 /* LivePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePreview.swift; sourceTree = "<group>"; };
@@ -147,6 +162,8 @@
 		6D5C68F7FABD0E7D0573E81E /* PixelLabCaptureExtension.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelLabCaptureExtension.swift; sourceTree = "<group>"; };
 		7059C4C1E5186A8B32DE1993 /* gr_manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = gr_manifest.json; sourceTree = "<group>"; };
 		75491FFC07387C50A643F086 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
+		807AADCB671201AE2388117C /* SettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSheet.swift; sourceTree = "<group>"; };
+		822233095ED4C649EE6A25FD /* StressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StressTests.swift; sourceTree = "<group>"; };
 		82B9CBD522551C51F2553E4B /* gr_monotone.lut */ = {isa = PBXFileReference; path = gr_monotone.lut; sourceTree = "<group>"; };
 		890B80B272E288C546A0F5A7 /* Kernels.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Kernels.metal; sourceTree = "<group>"; };
 		A6DD8E95CED4F155233B2241 /* gr_hard-monotone.lut */ = {isa = PBXFileReference; path = "gr_hard-monotone.lut"; sourceTree = "<group>"; };
@@ -155,11 +172,15 @@
 		B42CD700F2645755A28E768A /* gr_hi-contrast-bw.lut */ = {isa = PBXFileReference; path = "gr_hi-contrast-bw.lut"; sourceTree = "<group>"; };
 		B79D4A19A06958FD6830B7E9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		B7ACF2A4E85AAC9164F86F0E /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
+		BF8D0CA0C7E55E2F7FB66C52 /* ViewfinderOverlays.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewfinderOverlays.swift; sourceTree = "<group>"; };
+		C253D3A4C83F6F51FDC0D039 /* TouchRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchRecorder.swift; sourceTree = "<group>"; };
 		C5353FB1C2F48AF6EB88EAD5 /* PixelLab.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PixelLab.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C6015D1C2988B1965693C2F6 /* CameraStates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraStates.swift; sourceTree = "<group>"; };
 		C640D8A2C763ED5BF8D46370 /* gr_vivid.lut */ = {isa = PBXFileReference; path = gr_vivid.lut; sourceTree = "<group>"; };
 		C7D6216B8EDB50A254FC7258 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
 		CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenPixelLabIntent.swift; sourceTree = "<group>"; };
 		D472F14BB193955C1DFF447C /* Developer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Developer.swift; sourceTree = "<group>"; };
+		D4D3D419D352102FC7BCE0F3 /* DevelopActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevelopActivityAttributes.swift; sourceTree = "<group>"; };
 		D58A1235617B4F87D6892682 /* gr_cross-processing.lut */ = {isa = PBXFileReference; path = "gr_cross-processing.lut"; sourceTree = "<group>"; };
 		DAD88DA5671E95C738C555CD /* LICENSE-GRColorEngine.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE-GRColorEngine.txt"; sourceTree = "<group>"; };
 		DF00BF4675695A560ACB8B05 /* gr_retro.lut */ = {isa = PBXFileReference; path = gr_retro.lut; sourceTree = "<group>"; };
@@ -177,6 +198,7 @@
 			children = (
 				75491FFC07387C50A643F086 /* AppIcon.icon */,
 				013C91A62698FF1C9880705B /* CameraEngine.swift */,
+				C6015D1C2988B1965693C2F6 /* CameraStates.swift */,
 				41CDD2DAC823193E4807672B /* ContentView.swift */,
 				3065E844DA35822A9AD55645 /* demo.jpg */,
 				D472F14BB193955C1DFF447C /* Developer.swift */,
@@ -188,7 +210,11 @@
 				F69B94233AA3E610ABD273E8 /* Looks.swift */,
 				B7ACF2A4E85AAC9164F86F0E /* Model.swift */,
 				598488D6D4C592965CA00B42 /* OnboardingView.swift */,
+				807AADCB671201AE2388117C /* SettingsSheet.swift */,
 				A91197438AF7A23DEA2FF3DD /* Stacker.swift */,
+				19693A7DA10A1D1C06D03935 /* TopBarCustomizerSheet.swift */,
+				C253D3A4C83F6F51FDC0D039 /* TouchRecorder.swift */,
+				BF8D0CA0C7E55E2F7FB66C52 /* ViewfinderOverlays.swift */,
 				3D64B840C0894F67BACA2F3C /* GR */,
 			);
 			path = PixelLabCam;
@@ -197,6 +223,7 @@
 		14705D8590426024EE610A24 /* PixelLabWidgets */ = {
 			isa = PBXGroup;
 			children = (
+				D4D3D419D352102FC7BCE0F3 /* DevelopActivityAttributes.swift */,
 				B79D4A19A06958FD6830B7E9 /* Info.plist */,
 				CC8E97BABE32C0EDC1FE9D52 /* OpenPixelLabIntent.swift */,
 				AF63043CD967A8C2937D796F /* PixelLabWidgets.swift */,
@@ -258,6 +285,7 @@
 			isa = PBXGroup;
 			children = (
 				541839E049EFD7A76EADC1AC /* ImagingTests.swift */,
+				822233095ED4C649EE6A25FD /* StressTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -473,6 +501,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A2978CC751F5B7C345FBB658 /* ImagingTests.swift in Sources */,
+				B42805D5373DFD958540908A /* StressTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -480,6 +509,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				04854F721183AFCA710CF5E5 /* DevelopActivityAttributes.swift in Sources */,
 				FFD167178334076926A412C3 /* OpenPixelLabIntent.swift in Sources */,
 				4D114196E7E0A8C9A4AE0FC6 /* PixelLabWidgets.swift in Sources */,
 			);
@@ -498,7 +528,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				90A4764F76B7DC106DEF5F79 /* CameraEngine.swift in Sources */,
+				E2B1956DBC69418025D8FE0D /* CameraStates.swift in Sources */,
 				5E29436E039C86901F676CE8 /* ContentView.swift in Sources */,
+				9130DC5E41AD450E50377911 /* DevelopActivityAttributes.swift in Sources */,
 				F16EBD818D05AFCF3A310C63 /* Developer.swift in Sources */,
 				F0D7A99E15B744940F194094 /* Dial.swift in Sources */,
 				3A076E7BDF872AFE6F3128B2 /* DialBench.swift in Sources */,
@@ -509,7 +541,11 @@
 				B47A305A79459EFE0F64AC6A /* Model.swift in Sources */,
 				F7BD841CD0B7672849B737E5 /* OnboardingView.swift in Sources */,
 				24BD2D37E2ECB787BC7CFB92 /* OpenPixelLabIntent.swift in Sources */,
+				24A11910FABC9A1ED8E6BE67 /* SettingsSheet.swift in Sources */,
 				2F970DF50A8AB15B89458FEE /* Stacker.swift in Sources */,
+				0377E6341DAB563075C97BA9 /* TopBarCustomizerSheet.swift in Sources */,
+				65E384E632392DA035A4E8B4 /* TouchRecorder.swift in Sources */,
+				EE78150B1174FC81774C4221 /* ViewfinderOverlays.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -518,7 +554,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				DC4A2E78DD5FDA3D7DAEA177 /* CameraEngine.swift in Sources */,
+				DB3516B7A55F8690390D0CE9 /* CameraStates.swift in Sources */,
 				5867B457BC9BB1F2D0053AC0 /* ContentView.swift in Sources */,
+				AEECFFD5598B0A07C280631B /* DevelopActivityAttributes.swift in Sources */,
 				4161ECC01F88995DC3D1090D /* Developer.swift in Sources */,
 				62EF16AC516A1AB17E4EF9AD /* Dial.swift in Sources */,
 				EF913267DD494E5FCC49DE24 /* DialBench.swift in Sources */,
@@ -530,7 +568,11 @@
 				09C9B7B10DBFD4310CD6E19D /* OnboardingView.swift in Sources */,
 				EBB6A030CD3AB03353C6332C /* OpenPixelLabIntent.swift in Sources */,
 				B2FFB7CF7FB38EA15710E9CC /* PixelLabCaptureExtension.swift in Sources */,
+				F7AEC02BB3B3B96584908DE9 /* SettingsSheet.swift in Sources */,
 				E03B473C7C192F17B8F7E2AF /* Stacker.swift in Sources */,
+				6B554E8E8074827DF773D879 /* TopBarCustomizerSheet.swift in Sources */,
+				A85A3C22E89DFD52AFD7A957 /* TouchRecorder.swift in Sources */,
+				DA0FD4F8EB0D029CCC4F4477 /* ViewfinderOverlays.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -565,15 +607,16 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 39;
 				DEVELOPMENT_TEAM = ZF32KG88JP;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = PixelLab;
 				INFOPLIST_FILE = "PixelLab-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = PixelLab;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "PixelLab 需要使用相机拍摄照片";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "PixelLab 需要把照片存入相册";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "PixelLab 需要访问相册以保存照片";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
@@ -582,7 +625,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.4;
+				MARKETING_VERSION = 1.9.27;
 				MTLLINKER_FLAGS = "-cikernel";
 				MTL_COMPILER_FLAGS = "-fcikernel";
 				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab;
@@ -598,15 +641,16 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 39;
 				DEVELOPMENT_TEAM = ZF32KG88JP;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = PixelLab;
 				INFOPLIST_FILE = "PixelLab-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = PixelLab;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "PixelLab 需要使用相机拍摄照片";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "PixelLab 需要把照片存入相册";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "PixelLab 需要访问相册以保存照片";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
@@ -615,7 +659,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.4;
+				MARKETING_VERSION = 1.9.27;
 				MTLLINKER_FLAGS = "-cikernel";
 				MTL_COMPILER_FLAGS = "-fcikernel";
 				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab;
@@ -629,14 +673,14 @@
 		5252927B8D8D3442E09882D8 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 39;
 				DEVELOPMENT_TEAM = ZF32KG88JP;
 				INFOPLIST_FILE = PixelLabCapture/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.4;
+				MARKETING_VERSION = 1.9.27;
 				MTLLINKER_FLAGS = "-cikernel";
 				MTL_COMPILER_FLAGS = "-fcikernel";
 				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.capture;
@@ -708,7 +752,7 @@
 		8B2609E8BC37E5CEF00B0BC9 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 39;
 				DEVELOPMENT_TEAM = ZF32KG88JP;
 				INFOPLIST_FILE = PixelLabWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -716,7 +760,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.4;
+				MARKETING_VERSION = 1.9.27;
 				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.widgets;
 				PRODUCT_NAME = PixelLabWidgets;
 				SDKROOT = iphoneos;
@@ -767,14 +811,14 @@
 		A8C5CFF0A6CBEA7812F38AEB /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 39;
 				DEVELOPMENT_TEAM = ZF32KG88JP;
 				INFOPLIST_FILE = PixelLabCapture/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.4;
+				MARKETING_VERSION = 1.9.27;
 				MTLLINKER_FLAGS = "-cikernel";
 				MTL_COMPILER_FLAGS = "-fcikernel";
 				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.capture;
@@ -891,7 +935,7 @@
 		FDE00A5004A77FB2AC87FB0E /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 39;
 				DEVELOPMENT_TEAM = ZF32KG88JP;
 				INFOPLIST_FILE = PixelLabWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -899,7 +943,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.4;
+				MARKETING_VERSION = 1.9.27;
 				PRODUCT_BUNDLE_IDENTIFIER = com.shaw.pixellab.widgets;
 				PRODUCT_NAME = PixelLabWidgets;
 				SDKROOT = iphoneos;

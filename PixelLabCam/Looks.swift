@@ -27,18 +27,29 @@ final class GRLooks: @unchecked Sendable {
 
     /// RGBA float cube for CIColorCube (r fastest, then g, then b).
     func cube(_ id: String) -> Data? {
-        lock.lock(); defer { lock.unlock() }
-        if let c = cubes[id] { return c }
+        lock.lock()
+        if let c = cubes[id] { lock.unlock(); return c }
+        lock.unlock()
+
         guard let url = Bundle.main.url(forResource: "gr_\(id)", withExtension: "lut"),
               let rgb = try? Data(contentsOf: url) else { return nil }
         let n = Self.size * Self.size * Self.size
+        let neededBytes = n * 3 * MemoryLayout<Float>.size
+        guard rgb.count >= neededBytes else { return nil }
+
         var rgba = [Float](repeating: 1, count: n * 4)
         rgb.withUnsafeBytes { raw in
-            let f = raw.bindMemory(to: Float.self)
-            for i in 0..<n { rgba[i * 4] = f[i * 3]; rgba[i * 4 + 1] = f[i * 3 + 1]; rgba[i * 4 + 2] = f[i * 3 + 2] }
+            for i in 0..<n {
+                let off = i * 3 * MemoryLayout<Float>.size
+                rgba[i * 4] = raw.loadUnaligned(fromByteOffset: off, as: Float.self)
+                rgba[i * 4 + 1] = raw.loadUnaligned(fromByteOffset: off + 4, as: Float.self)
+                rgba[i * 4 + 2] = raw.loadUnaligned(fromByteOffset: off + 8, as: Float.self)
+            }
         }
         let d = rgba.withUnsafeBufferPointer { Data(buffer: $0) }
+        lock.lock()
         cubes[id] = d
+        lock.unlock()
         return d
     }
 }

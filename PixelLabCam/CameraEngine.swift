@@ -1,4 +1,7 @@
 @preconcurrency import AVFoundation
+#if !APP_EXTENSION
+import ActivityKit
+#endif
 import CoreImage
 import CoreMotion
 import UIKit
@@ -27,15 +30,38 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var controlsFullscreen = false
     @Published var lastThumb: UIImage?
     @Published var toast: String?
-    @Published var uiRotation: Double = 0
-    @Published var levelAngle: Double = 0
-    @Published var levelFlat = false
-    /// Gravity X/Y components when flat (overhead / upward), used for 2D eccentric ball spirit level.
-    @Published var levelBallX: Double = 0
-    @Published var levelBallY: Double = 0
-    /// Magnetic North heading angle (degrees, 0 = top of device points North) for the outer level ring.
-    @Published var compassHeading: Double = 0
-    @Published var hasCompass = false
+    /// Isolated @Observable motion & level state (zero objectWillChange broadcasts on CameraEngine).
+    let motionState = MotionState()
+    var uiRotation: Double {
+        get { motionState.uiRotation }
+        set { motionState.uiRotation = newValue }
+    }
+    var levelAngle: Double {
+        get { motionState.levelAngle }
+        set { motionState.levelAngle = newValue }
+    }
+    var levelFlat: Bool {
+        get { motionState.levelFlat }
+        set { motionState.levelFlat = newValue }
+    }
+    var levelBallX: Double {
+        get { motionState.levelBallX }
+        set { motionState.levelBallX = newValue }
+    }
+    var levelBallY: Double {
+        get { motionState.levelBallY }
+        set { motionState.levelBallY = newValue }
+    }
+    var compassHeading: Double {
+        get { motionState.compassHeading }
+        set { motionState.compassHeading = newValue }
+    }
+    var hasCompass: Bool {
+        get { motionState.hasCompass }
+        set { motionState.hasCompass = newValue }
+    }
+    /// When false, motion callback skips level & compass math entirely (only updates discrete uiRotation).
+    var levelEnabled = false
     /// Tilt angle from flat (degrees) within which the eccentric ball spirit level activates (smaller = harder to trigger).
     var levelBallTriggerAngle: Double = 18.0
     @Published var flashMode: FlashMode = .off
@@ -51,15 +77,17 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var isoRange: ClosedRange<Float> = 50...3200
     @Published var shutterRange: ClosedRange<Double> = (1.0 / 8000)...(1.0 / 2)
     @Published var evRange: ClosedRange<Float> = -3...3
-    @Published var liveISO: Float = 0
-    @Published var liveShutter: Double = 0
-    @Published var liveKelvin: Float = 5500
-    @Published var liveTint: Float = 0
-    @Published var liveFocus: Float = 0.5
-    @Published var liveClip: Float = 0
-    @Published var liveMeterEV: Float = 0
+    /// Isolated @Observable live sensor readouts (KVO updates never rebuild full CameraScreen).
+    let readout = LiveReadoutState()
+    var liveISO: Float { get { readout.liveISO } set { readout.liveISO = newValue } }
+    var liveShutter: Double { get { readout.liveShutter } set { readout.liveShutter = newValue } }
+    var liveKelvin: Float { get { readout.liveKelvin } set { readout.liveKelvin = newValue } }
+    var liveTint: Float { get { readout.liveTint } set { readout.liveTint = newValue } }
+    var liveFocus: Float { get { readout.liveFocus } set { readout.liveFocus = newValue } }
+    var liveMeterEV: Float { get { readout.liveMeterEV } set { readout.liveMeterEV = newValue } }
+    var liveClip: Float = 0
     /// Latest capture latency telemetry in milliseconds (shutterReady = time until next shot allowed).
-    @Published var lastCaptureTiming: (frames: Int, shutterReadyMs: Int, deliveredMs: Int)?
+    var lastCaptureTiming: (frames: Int, shutterReadyMs: Int, deliveredMs: Int)?
     private var lastAutoFollowTime: Date = .distantPast
 
     let session = AVCaptureSession()
@@ -73,6 +101,10 @@ final class CameraEngine: NSObject, ObservableObject {
     private var readoutTimer: Timer?
     private var inFlight: [Int64: CaptureJob] = [:]
     private let processingQueue = BackgroundDevelopQueue()
+    private var drainTask: Task<Void, Never>?
+    #if !APP_EXTENSION
+    private let liveActivity = DevelopLiveActivityManager()
+    #endif
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationObs: NSKeyValueObservation?
     private var captureAngle: CGFloat = 90
@@ -407,41 +439,48 @@ final class CameraEngine: NSObject, ObservableObject {
             motion.startDeviceMotionUpdates(using: ref, to: .main) { [weak self] dm, _ in
                 guard let self, !self.uiPaused, let dm else { return }
                 let g = dm.gravity
+                let m = self.motionState
                 let flatCos = cos(self.levelBallTriggerAngle * .pi / 180.0)
                 let flat = abs(g.z) >= flatCos
-                if self.levelFlat != flat { self.levelFlat = flat }
 
-                // Smooth 2D eccentric ball offsets for overhead / upward shooting.
-                let targetX = g.x
-                let targetY = g.y
-                self.levelBallX += (targetX - self.levelBallX) * 0.30
-                self.levelBallY += (targetY - self.levelBallY) * 0.30
-
-                // Magnetic North heading for outer compass ring (when heading is valid).
-                if useMag && dm.heading >= 0 {
-                    if !self.hasCompass { self.hasCompass = true }
-                    // Shortest-arc angular smoothing for compass heading (degrees clockwise from North).
-                    var diff = dm.heading - self.compassHeading
-                    while diff > 180 { diff -= 360 }
-                    while diff < -180 { diff += 360 }
-                    self.compassHeading = (self.compassHeading + diff * 0.25 + 360).truncatingRemainder(dividingBy: 360)
-                } else if self.hasCompass {
-                    self.hasCompass = false
-                }
-
-                guard !flat else { return }
-                if abs(g.z) < 0.72 {
+                // Always keep discrete UI rotation updated when upright (0 writes when steady).
+                if !flat && abs(g.z) < 0.72 {
                     let deg: Double = abs(g.x) > abs(g.y) ? (g.x > 0 ? -90 : 90) : (g.y > 0 ? 180 : 0)
-                    if self.uiRotation != deg { self.uiRotation = deg }
+                    if m.uiRotation != deg { m.uiRotation = deg }
                 }
+
+                // Skip all high-frequency level & compass updates when the spirit level is hidden.
+                guard self.levelEnabled else { return }
+                if m.levelFlat != flat { m.levelFlat = flat }
+
+                if flat {
+                    let nx = m.levelBallX + (g.x - m.levelBallX) * 0.30
+                    let ny = m.levelBallY + (g.y - m.levelBallY) * 0.30
+                    if abs(nx - m.levelBallX) > 0.002 { m.levelBallX = nx }
+                    if abs(ny - m.levelBallY) > 0.002 { m.levelBallY = ny }
+
+                    if useMag && dm.heading >= 0 {
+                        if !m.hasCompass { m.hasCompass = true }
+                        var diff = dm.heading - m.compassHeading
+                        while diff > 180 { diff -= 360 }
+                        while diff < -180 { diff += 360 }
+                        if abs(diff) > 0.25 {
+                            m.compassHeading = (m.compassHeading + diff * 0.25 + 360).truncatingRemainder(dividingBy: 360)
+                        }
+                    } else if m.hasCompass {
+                        m.hasCompass = false
+                    }
+                    return
+                }
+
                 let rawDeg = atan2(g.x, -g.y) * 180 / .pi
                 let nearest = (rawDeg / 90).rounded() * 90
                 var tilt = rawDeg - nearest
                 if tilt > 45 { tilt -= 90 }
                 if tilt < -45 { tilt += 90 }
-                let smoothed = self.levelAngle + (tilt - self.levelAngle) * 0.28
-                if abs(smoothed - self.levelAngle) > 0.08 {
-                    self.levelAngle = smoothed
+                let smoothed = m.levelAngle + (tilt - m.levelAngle) * 0.28
+                if abs(smoothed - m.levelAngle) > 0.08 {
+                    m.levelAngle = smoothed
                 }
             }
             return
@@ -450,23 +489,29 @@ final class CameraEngine: NSObject, ObservableObject {
         motion.accelerometerUpdateInterval = 1.0 / 30.0
         motion.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
             guard let self, !self.uiPaused, let a = data?.acceleration else { return }
+            let m = self.motionState
             let flat = abs(a.z) >= cos(self.levelBallTriggerAngle * .pi / 180)
-            if self.levelFlat != flat { self.levelFlat = flat }
-            self.levelBallX += (a.x - self.levelBallX) * 0.30
-            self.levelBallY += (a.y - self.levelBallY) * 0.30
-            guard !flat else { return }
-            if abs(a.z) < 0.72 {
+            if !flat && abs(a.z) < 0.72 {
                 let deg: Double = abs(a.x) > abs(a.y) ? (a.x > 0 ? -90 : 90) : (a.y > 0 ? 180 : 0)
-                if self.uiRotation != deg { self.uiRotation = deg }
+                if m.uiRotation != deg { m.uiRotation = deg }
+            }
+            guard self.levelEnabled else { return }
+            if m.levelFlat != flat { m.levelFlat = flat }
+            if flat {
+                let nx = m.levelBallX + (a.x - m.levelBallX) * 0.30
+                let ny = m.levelBallY + (a.y - m.levelBallY) * 0.30
+                if abs(nx - m.levelBallX) > 0.002 { m.levelBallX = nx }
+                if abs(ny - m.levelBallY) > 0.002 { m.levelBallY = ny }
+                return
             }
             let rawDeg = atan2(a.x, -a.y) * 180 / .pi
             let nearest = (rawDeg / 90).rounded() * 90
             var tilt = rawDeg - nearest
             if tilt > 45 { tilt -= 90 }
             if tilt < -45 { tilt += 90 }
-            let smoothed = self.levelAngle + (tilt - self.levelAngle) * 0.28
-            if abs(smoothed - self.levelAngle) > 0.08 {
-                self.levelAngle = smoothed
+            let smoothed = m.levelAngle + (tilt - m.levelAngle) * 0.28
+            if abs(smoothed - m.levelAngle) > 0.08 {
+                m.levelAngle = smoothed
             }
         }
     }
@@ -642,11 +687,15 @@ final class CameraEngine: NSObject, ObservableObject {
             let offsets = wantFlash ? [Float(0)] : stack.offsets(clipped: liveClip, capacity: maxBracket)
             if offsets.count > 1 {
                 bracket = offsets.count
-                let t0 = d.exposureDuration.seconds, i0 = d.iso, minT = d.activeFormat.minExposureDuration.seconds
+                let t0 = d.exposureDuration.seconds, i0 = d.iso
+                let minT = d.activeFormat.minExposureDuration.seconds, maxT = d.activeFormat.maxExposureDuration.seconds
+                let minISO = d.activeFormat.minISO, maxISO = d.activeFormat.maxISO
                 let brackets: [AVCaptureBracketedStillImageSettings] = offsets.map { off in
-                    var t = t0 * Double(exp2(off)), i = i0
-                    if t < minT { i = max(d.activeFormat.minISO, i0 * Float(t / minT)); t = minT }
-                    return AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(exposureDuration: CMTime(seconds: t, preferredTimescale: 1_000_000_000), iso: i)
+                    var t = min(maxT, t0 * Double(exp2(off))), i = min(maxISO, max(minISO, i0))
+                    if t < minT { i = min(maxISO, max(minISO, i0 * Float(t / minT))); t = minT }
+                    let rawCM = CMTime(seconds: t, preferredTimescale: 1_000_000_000)
+                    let clampedCM = CMTimeMaximum(d.activeFormat.minExposureDuration, CMTimeMinimum(d.activeFormat.maxExposureDuration, rawCM))
+                    return AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(exposureDuration: clampedCM, iso: i)
                 }
                 let b = AVCapturePhotoBracketSettings(rawPixelFormatType: raw, rawFileType: .dng, processedFormat: nil, processedFileType: nil, bracketedSettings: brackets)
                 // Only pay the ~150-250ms OIS settling penalty for slow shutters where handshake matters.
@@ -745,26 +794,238 @@ final class CameraEngine: NSObject, ObservableObject {
         let readyMs = Int(((job.tShutterReady - job.tStart) * 1000).rounded())
         let delivMs = Int(((job.tDelivered - job.tStart) * 1000).rounded())
         lastCaptureTiming = (frames: max(1, job.rawFrames.count), shutterReadyMs: readyMs, deliveredMs: delivMs)
+
+        if job.pipeline.isRAW {
+            // Disk-first queue: immediately persist raw DNGs + pending recipe to disk and release
+            // 11-33MB of raw frame Data from RAM so 15-50+ burst shots never hit memory limits.
+            let frames = max(1, job.rawFrames.count)
+            Task.detached(priority: .userInitiated) {
+                _ = Developer.deferToDisk(job)
+                job.rawFrames.removeAll(keepingCapacity: false)
+                job.processedData = nil
+                await MainActor.run {
+                    let count = Developer.pendingBaseNames().count
+                    self.pendingJobs = count
+                    #if !APP_EXTENSION
+                    self.liveActivity.enqueue(pending: count, frames: frames)
+                    #endif
+                    self.startDrainIfNeeded()
+                }
+            }
+            return
+        }
+
+        // System ISP HEIF path (lightweight, no large DNG buffers)
         pendingJobs += 1
         let queue = processingQueue
-        Task.detached(priority: .utility) {
+        #if !APP_EXTENSION
+        liveActivity.enqueue(pending: pendingJobs, frames: 1)
+        #endif
+        Task.detached(priority: .userInitiated) {
             let r = await queue.process(job)
             await MainActor.run {
                 self.pendingJobs = max(0, self.pendingJobs - 1)
                 self.lastThumb = r.thumb ?? self.lastThumb
                 self.toast = r.message
+                #if !APP_EXTENSION
+                self.liveActivity.completeOne(remaining: self.pendingJobs)
+                #endif
             }
         }
     }
+
+    /// Resumes any RAW jobs queued on disk (called on foreground activation and after each capture).
+    func resumeDeferredDevelops() {
+        let count = Developer.pendingBaseNames().count
+        guard count > 0 else { return }
+        pendingJobs = count
+        #if !APP_EXTENSION
+        liveActivity.enqueue(pending: count, frames: 1)
+        #endif
+        startDrainIfNeeded()
+    }
+
+    /// Single serial drain loop processing one disk-backed RAW job at a time with autoreleasepool +
+    /// CIContext cache clearing between shots — constant RAM even across 50+ rapid burst photos.
+    #if !APP_EXTENSION
+    private var developBgTask: UIBackgroundTaskIdentifier = .invalid
+    private func endDevelopBgTask() {
+        if developBgTask != .invalid {
+            UIApplication.shared.endBackgroundTask(developBgTask)
+            developBgTask = .invalid
+        }
+    }
+    #endif
+
+    private func startDrainIfNeeded() {
+        #if APP_EXTENSION
+        // Never run heavy 12-48MP Metal RAW stacking inside the memory-constrained Lock Screen extension.
+        // Main app imports and develops all deferred `.pending.json` jobs upon foreground activation.
+        return
+        #else
+        guard drainTask == nil else { return }
+        let queue = processingQueue
+        developBgTask = UIApplication.shared.beginBackgroundTask(withName: "PixelLab.Develop") {
+            Task { @MainActor in self.endDevelopBgTask() }
+        }
+        drainTask = Task.detached(priority: .userInitiated) {
+            while true {
+                let pending = Developer.pendingBaseNames()
+                guard let nextBase = pending.first else {
+                    let shouldExit = await MainActor.run { () -> Bool in
+                        // Re-check on MainActor to close the lost-wakeup race window.
+                        if !Developer.pendingBaseNames().isEmpty { return false }
+                        self.pendingJobs = 0
+                        self.liveActivity.completeOne(remaining: 0)
+                        self.drainTask = nil
+                        self.endDevelopBgTask()
+                        return true
+                    }
+                    if shouldExit { break } else { continue }
+                }
+                if Developer.isInBackground {
+                    await MainActor.run {
+                        self.pendingJobs = pending.count
+                        self.liveActivity.pauseForBackground(deferredCount: pending.count)
+                        self.drainTask = nil
+                        self.endDevelopBgTask()
+                    }
+                    break
+                }
+                let outcome = await queue.processDeferred(base: nextBase)
+                let remaining = Developer.pendingBaseNames().count
+                await MainActor.run {
+                    self.pendingJobs = remaining
+                    if let outcome {
+                        self.lastThumb = outcome.result.thumb ?? self.lastThumb
+                        self.toast = outcome.result.message
+                    }
+                    if remaining == 0 {
+                        self.liveActivity.completeOne(remaining: 0)
+                    } else if outcome?.ok == true {
+                        self.liveActivity.completeOne(remaining: remaining)
+                    } else if Developer.isInBackground {
+                        self.liveActivity.pauseForBackground(deferredCount: remaining)
+                    }
+                }
+                if outcome?.ok == false {
+                    if Developer.isInBackground {
+                        await MainActor.run {
+                            self.drainTask = nil
+                            self.endDevelopBgTask()
+                        }
+                        break
+                    } else {
+                        // Avoid infinite retry loop on a corrupted DNG in foreground.
+                        try? FileManager.default.removeItem(at: Developer.docs.appendingPathComponent(nextBase + ".pending.json"))
+                    }
+                }
+            }
+        }
+        #endif
+    }
 }
 
-/// Serial low-priority actor: ensures at most one heavy 48MP RAW/Metal develop runs at a time,
-/// preventing memory spikes and keeping GPU headroom free for 60/120fps live preview.
+/// Serial actor: ensures at most one heavy RAW/Metal develop runs at a time,
+/// preventing memory spikes while running at `.userInitiated` priority on P-cores.
 private actor BackgroundDevelopQueue {
     func process(_ job: CaptureJob) async -> Developer.Result {
         await Developer.process(job)
     }
+    func processDeferred(base: String) async -> (ok: Bool, result: Developer.Result)? {
+        await Developer.processDeferred(base: base)
+    }
 }
+
+#if !APP_EXTENSION
+/// Manages the Dynamic Island / Lock Screen Live Activity for pending RAW develop jobs.
+/// Shows live progress while jobs are running, transitions to a green checkmark completion state
+/// when all jobs finish, and automatically dismisses 2.2 seconds later.
+@MainActor
+private final class DevelopLiveActivityManager {
+    private var activity: Activity<DevelopActivityAttributes>?
+    private var batchTotal = 0
+    private var batchCompleted = 0
+    private var dismissTask: Task<Void, Never>?
+
+    func enqueue(pending: Int, frames: Int) {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        dismissTask?.cancel()
+        dismissTask = nil
+
+        if activity == nil {
+            batchTotal = max(1, pending)
+            batchCompleted = 0
+            let state = DevelopActivityAttributes.ContentState(
+                pending: pending,
+                completed: 0,
+                total: batchTotal,
+                isDone: false,
+                status: frames > 1 ? "正在合成 \(frames) 帧 RAW" : "正在冲洗 RAW"
+            )
+            let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(60))
+            activity = try? Activity.request(attributes: DevelopActivityAttributes(), content: content, pushType: nil)
+        } else {
+            batchTotal = max(batchTotal + 1, batchCompleted + pending)
+            let state = DevelopActivityAttributes.ContentState(
+                pending: pending,
+                completed: batchCompleted,
+                total: batchTotal,
+                isDone: false,
+                status: frames > 1 ? "正在合成 \(frames) 帧 RAW" : "正在冲洗 RAW"
+            )
+            let act = activity
+            Task { await act?.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(60))) }
+        }
+    }
+
+    func pauseForBackground(deferredCount: Int) {
+        guard let act = activity else { return }
+        let state = DevelopActivityAttributes.ContentState(
+            pending: max(1, deferredCount),
+            completed: batchCompleted,
+            total: max(batchTotal, batchCompleted + deferredCount),
+            isDone: false,
+            status: "已存 RAW · 回前台继续冲洗"
+        )
+        Task { await act.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(300))) }
+    }
+
+    func completeOne(remaining: Int) {
+        guard let act = activity else { return }
+        batchCompleted = min(batchTotal, batchCompleted + 1)
+        if remaining > 0 {
+            let state = DevelopActivityAttributes.ContentState(
+                pending: remaining,
+                completed: batchCompleted,
+                total: max(batchTotal, batchCompleted + remaining),
+                isDone: false,
+                status: "正在冲洗 RAW"
+            )
+            Task { await act.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(60))) }
+        } else {
+            let doneState = DevelopActivityAttributes.ContentState(
+                pending: 0,
+                completed: batchTotal,
+                total: batchTotal,
+                isDone: true,
+                status: "全部冲洗完成"
+            )
+            let doneContent = ActivityContent(state: doneState, staleDate: Date().addingTimeInterval(10))
+            Task { await act.update(doneContent) }
+            dismissTask?.cancel()
+            dismissTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2.2))
+                guard !Task.isCancelled, let self, let current = self.activity else { return }
+                await current.end(doneContent, dismissalPolicy: .immediate)
+                self.activity = nil
+                self.batchTotal = 0
+                self.batchCompleted = 0
+            }
+        }
+    }
+}
+#endif
 
 extension CameraEngine: AVCapturePhotoCaptureDelegate {
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {

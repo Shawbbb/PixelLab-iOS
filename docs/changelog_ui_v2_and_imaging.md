@@ -86,6 +86,31 @@
   - **画幅比例移至顶栏并支持自定义显示比例**：`TopBarItem.aspect` 放入顶部工具栏，长按可勾选快捷循环中包含的画幅（`3:2 / 4:3 / 16:9 / 21:9`）。
     - 切换画幅时，Metal 预览和点按对焦使用完整相机画幅，只有取景边界和构图辅助线改变。渲染目标跟随实际纹理尺寸，编码失败时不提交空帧。
 
+### 8. UI 架构重构与 60/120fps 流畅度专项优化（`v1.9.5`）
+- **改动文件**：`PixelLabCam/CameraStates.swift`（新增）、`PixelLabCam/ViewfinderOverlays.swift`（新增）、`PixelLabCam/TopBarCustomizerSheet.swift`（新增）、`PixelLabCam/SettingsSheet.swift`（新增）、`PixelLabCam/ContentView.swift`、`PixelLabCam/CameraEngine.swift`、`PixelLabCam/LivePreview.swift`、`PixelLabCam/Dial.swift`
+- **主要内容**：
+  - **消除 90Hz 全屏 SwiftUI 重绘风暴**：将高频运动/水平仪、示波器直方图/波形图与 KVO 曝光读数从 `CameraEngine` 的 `@Published` 广播中彻底拆离为独立 `@Observable` 子状态（`MotionState` / `ScopeState` / `LiveReadoutState`），并由 `LiveLevelOverlayView`、`LiveScopeView` 局部订阅；水平仪关闭时完全跳过姿态/罗盘高频更新。
+  - **离主线程 60fps Metal 取景渲染**：`LivePreview` 直接在 `.userInteractive` 专用预览队列向 `CAMetalLayer` 编码并呈现取景画面，不再回主线程与 SwiftUI 布局争抢帧预算；直方图模式下跳过 128×48 波形图缓冲区与 `CGImage` 分配。
+  - **波轮真实帧间隔惯性**：`DialRuler` 惯性滑行改用 `CACurrentMediaTime()` 真实 `dt` 与帧率无关衰减 `pow(0.94, dt * 120)`，对齐 ProMotion 120Hz 刷新。
+  - **模块化拆解**：3,067 行的 `ContentView.swift` 拆分为 `ContentView.swift`（~1,650 行）、`ViewfinderOverlays.swift`、`TopBarCustomizerSheet.swift`、`SettingsSheet.swift` 与 `CameraStates.swift`。
+
+### 9. 高速 P 核冲洗与后台续算保障（`v1.9.6`）
+- **改动文件**：`PixelLabCam/Developer.swift`、`PixelLabCam/CameraEngine.swift`、`PixelLabCam/ContentView.swift`
+- **主要内容**：
+  - **恢复大核 + 全速 GPU 冲洗**：因 `LivePreview` 已独立使用 `.userInteractive` Metal 渲染队列，移除了 `Developer.ctx` 的 `.priorityRequestLow: true` 并将后台冲洗任务从 `.utility`（E 核）提回 `.userInitiated`（P 核），显著加快 3 帧 RAW 对齐与 HEIF 编码速度。
+  - **退后台安全落盘 + 回前台自动全速续算（`v1.9.8` 修正）**：由于 iOS 软渲染 `CIContext(.useSoftwareRenderer: true)` 不支持执行自定义 Metal `CIKernel`（`default.metallib`），会导致退后台后 `.heic` 渲染返回 `nil` 或卡住。现改为进入后台时立即将未冲洗的 DNG 与 `.pending.json` 配方安全落盘（~15ms，零丢片），灵动岛提示「已存 RAW · 回前台继续冲洗」，回到前台瞬间自动拉起全速 Metal GPU 完成冲洗并播放灵动岛完成动画。
+
+### 10. 灵动岛实时活动：未完成冲洗进度与完成自动消隐动画（`v1.9.7`）
+- **改动文件**：`PixelLabWidgets/DevelopActivityAttributes.swift`（新增）、`PixelLabWidgets/PixelLabWidgets.swift`、`PixelLabCam/CameraEngine.swift`、`project.yml`
+- **主要内容**：
+  - 启用 `NSSupportsLiveActivities = YES`，在 `PixelLabWidgets` 中注册 `DevelopLiveActivityWidget`（支持灵动岛紧凑态、展开态、最小态与锁屏实时活动卡片）。
+  - 后台有未完成冲洗任务时自动上岛显示剩余张数与进度条；全部算完后切换为绿色勾选完成动画（`symbolEffect(.replace)` + 100% 绿色进度条 + `完成` 提示），展示 `2.2s` 后自动消失；期间如继续拍摄则无缝延续当前实时活动。
+
+### 11. 磁盘优先恒定内存连拍队列 + `autoreleasepool` 彻底解决多连拍卡死（`v1.9.9`）
+- **改动文件**：`PixelLabCam/Developer.swift`、`PixelLabCam/CameraEngine.swift`
+- **根因**：Swift Concurrency 协作线程池不会在 `async` 任务间自动释放 Objective-C `autoreleasepool`，且连拍 14 张时每张 `CaptureJob` 在内存中滞留 `11–33 MB` 原始 DNG；连拍约 6–7 张后 CoreImage/Metal 缓冲区累计超限导致 `heifRepresentation` 返回 `nil`。
+- **修复**：改为**磁盘优先单消费循环（Disk-First Drain Queue）**——拍摄回调后立刻将 DNG + `.pending.json` 落盘并清空内存 `rawFrames`，单循环逐张在显式 `autoreleasepool` 内完成冲洗并调用 `ctx.clearCaches()`，无论连拍 14 张还是 50 张内存恒定不涨、不卡死、不丢片。
+
 ---
 
 ## 二、测试与验证清单
@@ -107,25 +132,28 @@
 ## 三、常用构建、测试与真机安装命令
 
 ```bash
+# 从 Xcode 的 Devices and Simulators 窗口复制目标设备的 Identifier
+export DEVICE_UDID="你的设备 UDID"
+
 # 1. 运行核心影像单元测试（真机 iPhone Air）
 DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 xcodebuild test -project PixelLabCam.xcodeproj -scheme PixelLab \
-  -destination 'platform=iOS,id=00008150-001A71883C52401C' \
+  -destination "platform=iOS,id=$DEVICE_UDID" \
   -only-testing:PixelLabTests/ImagingTests
 
 # 2. 编译 Release 包
 DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 xcodebuild -project PixelLabCam.xcodeproj -scheme PixelLab \
-  -configuration Release -destination 'platform=iOS,id=00008150-001A71883C52401C' \
+  -configuration Release -destination "platform=iOS,id=$DEVICE_UDID" \
   -derivedDataPath ~/Library/Developer/Xcode/DerivedData/PixelLabCam-release build
 
 # 3. 安装并启动到有线连接的 iPhone Air
 DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
-xcrun devicectl device install app --device C1EA33D4-1CB4-5E39-8D1D-08CCF71178AE \
+xcrun devicectl device install app --device "$DEVICE_UDID" \
   ~/Library/Developer/Xcode/DerivedData/PixelLabCam-release/Build/Products/Release-iphoneos/PixelLab.app
 
 DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
-xcrun devicectl device process launch --device C1EA33D4-1CB4-5E39-8D1D-08CCF71178AE com.shaw.pixellab
+xcrun devicectl device process launch --device "$DEVICE_UDID" com.shaw.pixellab
 ```
 
 ---

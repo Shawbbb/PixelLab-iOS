@@ -31,6 +31,7 @@ struct OnboardingView: View {
     @Binding var saveToPhotos: Bool
     let onFinish: () -> Void
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var step = 0
     @State private var cameraStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var photoStatus = PHPhotoLibrary.authorizationStatus(for: .addOnly)
@@ -59,12 +60,13 @@ struct OnboardingView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 12)
 
-                TabView(selection: $step) {
-                    permissionsStep.tag(0)
-                    layoutStep.tag(1)
-                    defaultsStep.tag(2)
+                Group {
+                    switch step {
+                    case 0: permissionsStep
+                    case 1: layoutStep
+                    default: defaultsStep
+                    }
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
                 .animation(.snappy(duration: 0.28), value: step)
 
                 // Bottom navigation controls
@@ -107,6 +109,9 @@ struct OnboardingView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear { refreshAuth() }
+        .onChange(of: scenePhase) { _, p in
+            if p == .active { refreshAuth() }
+        }
     }
 
     private var primaryButtonTitle: String {
@@ -118,7 +123,7 @@ struct OnboardingView: View {
     }
 
     private var primaryButtonEnabled: Bool {
-        step != 0 || cameraGranted
+        cameraGranted
     }
 
     // MARK: Step 1 — Permissions

@@ -7,31 +7,24 @@ import SwiftUI
 /// Video frames → look LUT → Metal view, so the viewfinder shows the chosen look (GR etc.).
 final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, MTKViewDelegate, @unchecked Sendable {
     let output = AVCaptureVideoDataOutput()
-    private let queue = DispatchQueue(label: "pixellab.preview")
+    private let queue = DispatchQueue(label: "pixellab.preview", qos: .userInteractive)
     private let device = MTLCreateSystemDefaultDevice()!
-    private lazy var commandQueue = device.makeCommandQueue()!
+    private let commandQueue: MTLCommandQueue
     /// Dedicated high-priority Metal CIContext for 60fps live preview (isolated from background low-priority RAW develop).
-    private lazy var ctx = CIContext(mtlDevice: device, options: [
-        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!,
-        .workingFormat: CIFormat.RGBAh,
-        .cacheIntermediates: false,
-    ])
-    private lazy var thumbCtx = CIContext(mtlDevice: device, options: [
-        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!,
-        .workingFormat: CIFormat.RGBAh,
-        .cacheIntermediates: true,
-    ])
+    private let ctx: CIContext
+    private let thumbCtx: CIContext
     private let lock = NSLock()
     private var frame: CIImage?
     private var settings = DevelopSettings()
     private var zoom: CGFloat = 1
     private var raw = true
-    private var pending = false
     private var scopeVisible = true
+    private var scopeWaveform = false
     private var focusPeaking = false
     private var highlightZebra = false
     private var zebraPhase: Float = 0
     weak var view: MTKView?
+    private weak var metalLayer: CAMetalLayer?
 
     func setOverlays(focusPeaking: Bool, highlightZebra: Bool) {
         lock.lock()
@@ -42,9 +35,10 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         if changed { redraw() }
     }
 
-    func setScopeVisible(_ visible: Bool) {
+    func setScopeVisible(_ visible: Bool, waveform: Bool? = nil) {
         lock.lock()
         scopeVisible = visible
+        if let waveform { scopeWaveform = waveform }
         lock.unlock()
     }
 
@@ -171,6 +165,18 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     }
 
     override init() {
+        self.commandQueue = device.makeCommandQueue()!
+        let p3Lin = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        self.ctx = CIContext(mtlDevice: device, options: [
+            .workingColorSpace: p3Lin,
+            .workingFormat: CIFormat.RGBAh,
+            .cacheIntermediates: false,
+        ])
+        self.thumbCtx = CIContext(mtlDevice: device, options: [
+            .workingColorSpace: p3Lin,
+            .workingFormat: CIFormat.RGBAh,
+            .cacheIntermediates: true,
+        ])
         super.init()
         output.alwaysDiscardsLateVideoFrames = true
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
@@ -182,28 +188,23 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         let r = img.oriented(.right)
         let f = r.transformed(by: CGAffineTransform(translationX: -r.extent.minX, y: -r.extent.minY))
         lock.lock(); frame = f; lock.unlock()
-        DispatchQueue.main.async { [weak self] in self?.view?.draw() }
+        redraw()
     }
 
     /// Loads LUTs and renders each look once on a tiny image so the first real frame doesn't stall.
     func warm(_ looks: [Look]) {
+        guard !Developer.isInBackground else { return }
         let tiny = CIImage(color: .gray).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
         var px = [UInt8](repeating: 0, count: 8 * 8 * 4)
         for l in looks {
+            guard !Developer.isInBackground else { return }
             ctx.render(LookOps.apply(l, to: tiny, spatial: false), toBitmap: &px, rowBytes: 32, bounds: tiny.extent, format: .RGBA8, colorSpace: nil)
         }
     }
 
     func redraw() {
-        lock.lock()
-        let schedule = !pending
-        pending = true
-        lock.unlock()
-        guard schedule else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.lock.lock(); self.pending = false; self.lock.unlock()
-            self.view?.draw()
+        queue.async { [weak self] in
+            self?.renderToMetalLayer()
         }
     }
 
@@ -234,7 +235,11 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         v.enableSetNeedsDisplay = false
         v.delegate = self
         v.backgroundColor = .black
-        (v.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+        if let ml = v.layer as? CAMetalLayer {
+            ml.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+            ml.framebufferOnly = false
+            metalLayer = ml
+        }
         view = v
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.redraw() }
         return v
@@ -247,35 +252,30 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             restart = nil
         }
         let img = CIImage(cvPixelBuffer: pb)
-        lock.lock(); frame = img; let z = zoom; let showScope = scopeVisible; let schedule = !pending; pending = true; lock.unlock()
+        lock.lock(); frame = img; let z = zoom; let showScope = scopeVisible; let needWave = scopeWaveform; lock.unlock()
+        // Render directly on the dedicated userInteractive preview queue — zero MainActor contention!
+        renderToMetalLayer()
         frameCount += 1
         if let cb = onScope {
             if showScope && frameCount % 2 == 0 {
-                let (clip, bins, wave) = Self.scope(pb, zoom: z)
+                let (clip, bins, wave) = Self.scope(pb, zoom: z, needWaveform: needWave)
                 cb(clip, bins, wave)
             } else if !showScope && frameCount % 12 == 0 {
-                let (clip, _, _) = Self.scope(pb, zoom: z)
+                let (clip, _, _) = Self.scope(pb, zoom: z, needWaveform: false)
                 cb(clip, [], nil)
-            }
-        }
-        if schedule {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.lock.lock(); self.pending = false; self.lock.unlock()
-                self.view?.draw()
             }
         }
     }
 
     /// Share of luma samples at the top of the range (full-range 8-bit Y plane, sparse sampling).
     static func histogram(_ pb: CVPixelBuffer, zoom: CGFloat = 1) -> (Float, [Float]) {
-        let s = scope(pb, zoom: zoom)
+        let s = scope(pb, zoom: zoom, needWaveform: false)
         return (s.clip, s.bins)
     }
 
-    /// Computes clip fraction, 64-bin luma histogram, and 128×48 anti-aliased luma waveform in a single pass.
-    /// Every waveform column samples the exact same number of pixels to eliminate vertical banding artifacts.
-    static func scope(_ pb: CVPixelBuffer, zoom: CGFloat = 1) -> (clip: Float, bins: [Float], wave: UIImage?) {
+    /// Computes clip fraction, 64-bin luma histogram, and optional 128×48 anti-aliased luma waveform in a single pass.
+    /// Skips waveform buffer & CGImage allocation completely when histogram mode is active.
+    static func scope(_ pb: CVPixelBuffer, zoom: CGFloat = 1, needWaveform: Bool = true) -> (clip: Float, bins: [Float], wave: UIImage?) {
         CVPixelBufferLockBaseAddress(pb, .readOnly); defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return (0, [], nil) }
         let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0)
@@ -284,7 +284,7 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         let cols = waveCols, rows = waveRows
         var n = 0, c = 0
         var bins = [Float](repeating: 0, count: 64)
-        var counts = [Int](repeating: 0, count: cols * rows)
+        var counts = needWaveform ? [Int](repeating: 0, count: cols * rows) : []
         let dx = Int(CGFloat(w) * (1 - 1 / zoom) / 2), dy = Int(CGFloat(h) * (1 - 1 / zoom) / 2)
         let cropW = max(1, w - 2 * dx)
         let cropH = max(1, h - 2 * dy)
@@ -308,10 +308,12 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                 n += 2
                 bins[v0 >> 2] += 1
                 bins[v1 >> 2] += 1
-                let r0 = rows - 1 - min(rows - 1, (v0 * rows) >> 8)
-                let r1 = rows - 1 - min(rows - 1, (v1 * rows) >> 8)
-                counts[r0 * cols + col] += 1
-                counts[r1 * cols + col] += 1
+                if needWaveform {
+                    let r0 = rows - 1 - min(rows - 1, (v0 * rows) >> 8)
+                    let r1 = rows - 1 - min(rows - 1, (v1 * rows) >> 8)
+                    counts[r0 * cols + col] += 1
+                    counts[r1 * cols + col] += 1
+                }
                 if v0 >= 250 { c += 1 }
                 if v1 >= 250 { c += 1 }
             }
@@ -319,6 +321,9 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
 
         let clip = n > 0 ? Float(c) / Float(n) : 0
         let peak = max(1, bins.max() ?? 0)
+        guard needWaveform else {
+            return (clip, bins.map { sqrt($0 / peak) }, nil)
+        }
         let norm = max(1, Float(ySteps * 2) * 0.14)
 
         var rgba = [UInt8](repeating: 0, count: cols * rows * 4)
@@ -373,13 +378,18 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { redraw() }
 
     func draw(in view: MTKView) {
+        redraw()
+    }
+
+    /// Encodes and presents the live Metal preview off the main thread directly into the CAMetalLayer.
+    private func renderToMetalLayer() {
+        guard !Developer.isInBackground else { return }
         let (img, d, raw, peaking, zebra, phase) = snapshot()
-        guard let img, let drawable = view.currentDrawable, let cb = commandQueue.makeCommandBuffer() else { return }
-        var styled = LookOps.apply(d.look, to: Self.adjusted(img, d, raw: raw), grain: d.grain)
-        // During a layout change, the acquired texture can still have the
-        // previous size. Render to its actual bounds for this frame.
+        guard let img, img.extent.width > 0, img.extent.height > 0,
+              let ml = metalLayer, let drawable = ml.nextDrawable(), let cb = commandQueue.makeCommandBuffer() else { return }
+        let styled = LookOps.apply(d.look, to: Self.adjusted(img, d, raw: raw), grain: d.grain)
         let ds = CGSize(width: drawable.texture.width, height: drawable.texture.height)
-        // aspect fill
+        guard ds.width > 0, ds.height > 0 else { return }
         let s = max(ds.width / img.extent.width, ds.height / img.extent.height)
         var t = styled.transformed(by: CGAffineTransform(scaleX: s, y: s))
         t = t.transformed(by: CGAffineTransform(translationX: (ds.width - t.extent.width) / 2 - t.extent.minX, y: (ds.height - t.extent.height) / 2 - t.extent.minY))
@@ -394,10 +404,8 @@ final class LivePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             finalImg = k.apply(extent: outRect, roiCallback: { _, r in r },
                                arguments: [finalImg, Float(0.95), phase]) ?? finalImg
         }
-        let dest = CIRenderDestination(width: Int(ds.width), height: Int(ds.height), pixelFormat: view.colorPixelFormat, commandBuffer: cb) { drawable.texture }
+        let dest = CIRenderDestination(width: Int(ds.width), height: Int(ds.height), pixelFormat: ml.pixelFormat, commandBuffer: cb) { drawable.texture }
         dest.colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
-        // Aspect fill covers the whole texture. Never present an empty drawable
-        // if Core Image fails to encode this frame.
         do {
             _ = try ctx.startTask(toRender: finalImg, to: dest)
         } catch {

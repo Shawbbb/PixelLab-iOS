@@ -12,34 +12,26 @@ extension Look {
 
 // Keep pan/zoom on UIKit's scrolling path. Only a one-finger pull at fit
 // scale sends interactive dismissal progress back to the SwiftUI pager.
-private struct RAWPreview<Controls: View>: UIViewRepresentable, Animatable {
+private struct RAWPreview: UIViewRepresentable {
     let image: UIImage?
     let url: URL
     let top: CGFloat
-    var bottom: CGFloat
-    var animatableData: CGFloat {
-        get { bottom }
-        set { bottom = newValue }
-    }
-    @ViewBuilder var controls: () -> Controls
+    let bottom: CGFloat
+    let active: Bool
+    let animateInsets: Bool
 
     final class Surface: UIView {
         let photo = PhotoScrollView()
-        let header: UIView & UIContentView
-        let edge = UIScrollEdgeElementContainerInteraction()
         var top: CGFloat = 0
+        var active: Bool = false
+        var targetBottom: CGFloat = 0
 
-        init(header: UIView & UIContentView) {
-            self.header = header
+        init() {
             super.init(frame: .zero)
             backgroundColor = .black
             addSubview(photo)
-            addSubview(header)
             photo.topEdgeEffect.style = .soft
             photo.topEdgeEffect.isHidden = true
-            edge.scrollView = photo
-            edge.edge = .top
-            header.addInteraction(edge)
         }
 
         required init?(coder: NSCoder) { fatalError() }
@@ -47,73 +39,83 @@ private struct RAWPreview<Controls: View>: UIViewRepresentable, Animatable {
         override func layoutSubviews() {
             super.layoutSubviews()
             photo.frame = bounds
-            header.frame = CGRect(x: 0, y: top, width: bounds.width, height: 48)
-            let inset = header.frame.maxY + 6
-            if photo.contentInset.top != inset {
-                photo.contentInset.top = inset
-                if photo.atRest { photo.contentOffset.y = -inset }
+            let desiredTop: CGFloat = active ? (top + 6) : 0
+            let desiredBottom: CGFloat = active ? targetBottom : 0
+            photo.setPreviewInsets(top: desiredTop, bottom: desiredBottom, animated: false)
+        }
+
+        func applyInsets(top: CGFloat, bottom: CGFloat, active: Bool, animated: Bool) {
+            let changed = (self.top != top || self.active != active || self.targetBottom != bottom)
+            self.top = top
+            self.active = active
+            self.targetBottom = bottom
+            guard changed else { return }
+            if bounds.width > 0 {
+                let desiredTop: CGFloat = active ? (top + 6) : 0
+                let desiredBottom: CGFloat = active ? bottom : 0
+                photo.setPreviewInsets(top: desiredTop, bottom: desiredBottom, animated: animated)
+            } else {
+                setNeedsLayout()
             }
         }
     }
 
-    private var configuration: some UIContentConfiguration {
-        UIHostingConfiguration { controls() }.margins(.all, 0)
-    }
-
-    func makeUIView(context: Context) -> Surface {
-        Surface(header: configuration.makeContentView())
-    }
+    func makeUIView(context: Context) -> Surface { Surface() }
 
     func updateUIView(_ surface: Surface, context: Context) {
-        surface.header.configuration = configuration
-        surface.photo.previewBottom = bottom
-        if surface.top != top {
-            surface.top = top
-            surface.setNeedsLayout()
-        }
         if let image {
             surface.photo.configure(image, url: url, viewport: nil, hdrAmount: 1, onPull: nil)
         }
+        surface.applyInsets(top: top, bottom: bottom, active: active, animated: animateInsets)
     }
 }
 
 final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     private let canvas = UIView()
-    private let base = UIImageView()
+    // Keep HDR strictly underneath and always opaque (alpha = 1.0).
+    // Fade the SDR `base` layer on top (1 -> 0) so Core Animation never forces
+    // the HDR image through an 8-bit SDR off-screen blending group (zero flash!).
     private let hdr = UIImageView()
+    private let base = UIImageView()
     private var url: URL?
     private var viewport: CGSize?
     private var lastSize = CGSize.zero
+    private var hdrReady = false
     // Keep a full-screen scroll surface. The list only affects the fit scale.
     // Freeze that scale while inspecting a detail, even if the list moves.
-    var previewBottom: CGFloat = 0 {
-        didSet {
-            if previewBottom != oldValue && zoomScale == minimumZoomScale { setNeedsLayout() }
+    private var previewTop: CGFloat = 0
+    private var previewBottom: CGFloat = 0
+
+    func setPreviewInsets(top: CGFloat, bottom: CGFloat, animated: Bool) {
+        guard abs(previewTop - top) > 0.5 || abs(previewBottom - bottom) > 0.5 else { return }
+        previewTop = top
+        previewBottom = bottom
+        guard zoomScale == minimumZoomScale else { return }
+        let apply = {
+            self.contentInset.top = top
+            self.contentInset.bottom = bottom
+            if self.atRest {
+                self.contentOffset = CGPoint(x: 0, y: -top)
+            }
+            self.lastSize = .zero
+            self.layoutSubviews()
+        }
+        if animated && bounds.width > 0 && (base.image != nil || hdr.image != nil) {
+            let duration = UIAccessibility.isReduceMotionEnabled ? 0.14 : 0.38
+            UIView.animate(springDuration: duration, bounce: 0.04, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                apply()
+            }
+        } else {
+            apply()
         }
     }
-    private var onPull: ((CGSize, Bool) -> Void)?
-    private lazy var pull = UIPanGestureRecognizer(target: self, action: #selector(pulling))
-    private var tile = CGRect.zero
-    private var opening: CGFloat = 1
-
-    // The viewport and page stride never resize. Interpolate only the visible
-    // photo rectangle so there is no second "unfold" when the aspect changes.
-    func setTransition(from rect: CGRect, progress: CGFloat) {
-        let next = rect.isEmpty || progress >= 0.9999 ? 1 : max(0, progress)
-        guard next != opening || (next < 1 && tile != rect) else { return }
-        tile = rect
-        opening = next
-        clipsToBounds = next == 1
-        if next < 1 && zoomScale != 1 { setZoomScale(1, animated: false) }
-        lastSize = .zero
-        setNeedsLayout()
-    }
+    private var onTap: (() -> Void)?
 
     var atRest: Bool {
         zoomScale == minimumZoomScale && !isZooming && !isZoomBouncing &&
         !isDecelerating && !isZoomAnimating
     }
-    var canPull: Bool { onPull != nil && atRest }
 
     init() {
         super.init(frame: .zero)
@@ -126,47 +128,104 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
         delaysContentTouches = false
+        canvas.clipsToBounds = true
         addSubview(canvas)
-        base.preferredImageDynamicRange = .standard
         hdr.preferredImageDynamicRange = .high
-        for layer in [base, hdr] {
+        base.preferredImageDynamicRange = .standard
+        for layer in [hdr, base] {
             layer.contentMode = .scaleAspectFill
             layer.clipsToBounds = true
             layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             canvas.addSubview(layer)
         }
-        pull.maximumNumberOfTouches = 1
-        addGestureRecognizer(pull)
+        hdr.alpha = 1
+        base.alpha = 1
         let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTap))
         tap.numberOfTapsRequired = 2
         addGestureRecognizer(tap)
+        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: tap)
+        addGestureRecognizer(singleTap)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(_ image: UIImage, url: URL, viewport: CGSize?, hdrAmount: CGFloat,
-                   onPull: ((CGSize, Bool) -> Void)?) {
-        self.onPull = onPull
-        if self.url != url {
+                   isHDRReady: Bool = true,
+                   onPull: ((CGFloat, Bool) -> Void)? = nil, onTap: (() -> Void)? = nil) {
+        self.onTap = onTap
+        let urlChanged = self.url != url
+        if urlChanged {
             self.url = url
             setZoomScale(1, animated: false)
-            pull.isEnabled = true
             panGestureRecognizer.isEnabled = false
+            hdrReady = false
             lastSize = .zero
         }
         if self.viewport != viewport {
             self.viewport = viewport
             lastSize = .zero
         }
-        if hdr.image !== image {
-            if hdr.image?.size != image.size { lastSize = .zero }
-            hdr.image = image
-            base.image = image
+
+        let currentImage = base.image ?? hdr.image
+        if currentImage !== image || self.hdrReady != isHDRReady {
+            if let old = currentImage?.size, old.height > 0, image.size.height > 0 {
+                let oldAspect = old.width / old.height
+                let newAspect = image.size.width / image.size.height
+                if abs(oldAspect - newAspect) > 0.02 { lastSize = .zero }
+            } else {
+                lastSize = .zero
+            }
+            self.hdrReady = isHDRReady
+            if isHDRReady {
+                hdr.image = image
+                base.image = image
+            } else {
+                base.image = image
+                if urlChanged { hdr.image = nil }
+            }
         }
-        hdr.alpha = hdrAmount
-        base.isHidden = hdrAmount >= 1
+
+        let targetBaseAlpha: CGFloat = isHDRReady ? (1 - min(1, max(0, hdrAmount))) : 1
+        if abs(base.alpha - targetBaseAlpha) > 0.005 {
+            if !urlChanged && window != nil && targetBaseAlpha == 0 {
+                let animator = UIViewPropertyAnimator(
+                    duration: UIAccessibility.isReduceMotionEnabled ? 0.16 : 0.42,
+                    controlPoint1: CGPoint(x: 0.22, y: 1.0),
+                    controlPoint2: CGPoint(x: 0.36, y: 1.0)
+                ) {
+                    self.base.alpha = 0
+                }
+                animator.isUserInteractionEnabled = true
+                animator.startAnimation()
+            } else {
+                base.layer.removeAllAnimations()
+                base.alpha = targetBaseAlpha
+            }
+        }
         if atRest && panGestureRecognizer.isEnabled { panGestureRecognizer.isEnabled = false }
         if lastSize == .zero { setNeedsLayout() }
+    }
+
+    private func fittedRect(for size: CGSize) -> CGRect {
+        guard size.width > 0, size.height > 0,
+              let photo = (base.image ?? hdr.image)?.size, photo.width > 0, photo.height > 0 else {
+            return CGRect(origin: .zero, size: size)
+        }
+        let area = viewport ?? CGSize(width: size.width, height: max(1, size.height - contentInset.top - contentInset.bottom))
+        let fit = min(area.width / photo.width, area.height / photo.height)
+        let fitted = CGSize(width: min(size.width, photo.width * fit),
+                            height: min(size.height, photo.height * fit))
+        let height = size.height - contentInset.top - contentInset.bottom
+        return CGRect(x: (size.width - fitted.width) / 2,
+                      y: (height - fitted.height) / 2,
+                      width: fitted.width, height: fitted.height)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { centerPhoto() }
     }
 
     override func layoutSubviews() {
@@ -175,29 +234,22 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
         // Keep the independent pinch recognizer available at minimum scale.
         if atRest && panGestureRecognizer.isEnabled { panGestureRecognizer.isEnabled = false }
         let size = bounds.size
-        if zoomScale == minimumZoomScale && contentInset.bottom != previewBottom {
+        if zoomScale == minimumZoomScale && (contentInset.bottom != previewBottom || contentInset.top != previewTop) {
+            contentInset.top = previewTop
             contentInset.bottom = previewBottom
             lastSize = .zero
         }
         guard size != lastSize, size.width > 0, size.height > 0,
-              let photo = hdr.image?.size, photo.width > 0, photo.height > 0 else { return }
+              let photo = (base.image ?? hdr.image)?.size, photo.width > 0, photo.height > 0 else { return }
         lastSize = size
 
-        let area = viewport ?? CGSize(width: size.width, height: max(1, size.height - contentInset.top - contentInset.bottom))
-        let fit = min(area.width / photo.width, area.height / photo.height)
-        let fitted = CGSize(width: min(size.width, photo.width * fit),
-                            height: min(size.height, photo.height * fit))
-        if opening < 1 {
-            let destination = CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2,
-                                     width: fitted.width, height: fitted.height)
-            func blend(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * opening }
-            canvas.frame = CGRect(x: blend(tile.minX, destination.minX), y: blend(tile.minY, destination.minY),
-                                  width: blend(tile.width, fitted.width), height: blend(tile.height, fitted.height))
-            return
-        }
-        canvas.bounds = CGRect(origin: .zero, size: fitted)
+        let dest = fittedRect(for: size)
+        canvas.bounds = CGRect(origin: .zero, size: dest.size)
+        base.frame = canvas.bounds
+        hdr.frame = canvas.bounds
         contentSize = canvas.frame.size
-        if contentInset.top > 0 && atRest && contentOffset.y != -contentInset.top {
+        clipsToBounds = (contentInset.top > 0 || contentInset.bottom > 0 || zoomScale > minimumZoomScale)
+        if atRest && contentOffset.y != -contentInset.top {
             contentOffset.y = -contentInset.top
         }
         centerPhoto()
@@ -205,9 +257,17 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
 
     private func centerPhoto() {
         let lift = min(1, max(0, zoomScale - minimumZoomScale))
-        let height = bounds.height - contentInset.top - contentInset.bottom * (1 - lift)
-        let center = CGPoint(x: max(bounds.width, contentSize.width) / 2,
-                             y: max(height, contentSize.height) / 2)
+        let hasInsets = contentInset.top > 0 || contentInset.bottom > 0
+        let centerY: CGFloat
+        if !hasInsets && zoomScale == minimumZoomScale, let win = window {
+            // Always center at the physical window midpoint so NavigationStack / TabView
+            // safe-area inset changes never shift the photo vertically on open or chrome toggle.
+            centerY = convert(CGPoint(x: win.bounds.midX, y: win.bounds.midY), from: win).y
+        } else {
+            let height = bounds.height - contentInset.top - contentInset.bottom * (1 - lift)
+            centerY = max(height, contentSize.height) / 2
+        }
+        let center = CGPoint(x: max(bounds.width, contentSize.width) / 2, y: centerY)
         if canvas.center != center { canvas.center = center }
     }
 
@@ -223,18 +283,16 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
-        // A pinch ending with one finger still down must never turn into a pull.
-        pull.isEnabled = false
         panGestureRecognizer.isEnabled = true
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        pull.isEnabled = scale <= minimumZoomScale
         panGestureRecognizer.isEnabled = scale > minimumZoomScale
         if scale <= minimumZoomScale { setNeedsLayout() }
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        clipsToBounds = (contentInset.top > 0 || contentInset.bottom > 0 || zoomScale > minimumZoomScale)
         centerPhoto()
         if zoomScale == minimumZoomScale && previewBottom != contentInset.bottom { setNeedsLayout() }
         if contentInset.top > 0 { scrollViewDidScroll(self) }
@@ -245,41 +303,36 @@ final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-        if gesture === pull {
-            let v = pull.velocity(in: window)
-            return canPull && v.y > abs(v.x) * 1.25
-        }
         if gesture === panGestureRecognizer && atRest && gesture.numberOfTouches < 2 {
             return false
         }
         return super.gestureRecognizerShouldBegin(gesture)
     }
 
+    @objc private func handleSingleTap() {
+        onTap?()
+    }
+
     @objc private func doubleTap(_ tap: UITapGestureRecognizer) {
+        let duration = UIAccessibility.isReduceMotionEnabled ? 0.16 : 0.38
         if zoomScale > minimumZoomScale {
-            setZoomScale(minimumZoomScale, animated: true)
+            UIView.animate(springDuration: duration, bounce: 0.0, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.setZoomScale(self.minimumZoomScale, animated: false)
+                self.layoutIfNeeded()
+            }
         } else {
             let p = tap.location(in: canvas)
             guard canvas.bounds.contains(p) else { return }
             let scale = min(maximumZoomScale, max(2, bounds.width / canvas.bounds.width,
                                                    bounds.height / canvas.bounds.height))
             let w = bounds.width / scale, h = bounds.height / scale
-            zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: true)
-        }
-    }
-
-    @objc private func pulling(_ pan: UIPanGestureRecognizer) {
-        let d = pan.translation(in: window)
-        switch pan.state {
-        case .began, .changed:
-            onPull?(CGSize(width: d.x, height: max(0, d.y)), false)
-        case .ended:
-            let close = canPull && d.y > abs(d.x) * 1.25 && d.y > 30 &&
-                (d.y > 120 || pan.velocity(in: window).y > 650)
-            onPull?(.zero, close)
-        case .cancelled, .failed:
-            onPull?(.zero, false)
-        default: break
+            let targetRect = CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h)
+            UIView.animate(springDuration: duration, bounce: 0.0, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.zoom(to: targetRect, animated: false)
+                self.layoutIfNeeded()
+            }
         }
     }
 }
@@ -288,52 +341,171 @@ enum HDRLoader {
     private static let thumbCache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 260
+        c.totalCostLimit = 96 * 1024 * 1024
         return c
     }()
 
+    private static func imageCost(_ img: UIImage) -> Int {
+        guard let cg = img.cgImage else { return 400_000 }
+        return cg.bytesPerRow * cg.height
+    }
+
+    /// Bounded non-cooperative decode queues prevent VCPHEVC tile-decompression
+    /// contention and Swift Concurrency cooperative thread pool starvation.
+    private static let thumbQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.pixellab.thumbDecode"
+        q.maxConcurrentOperationCount = 2
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    private static let hdrQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.pixellab.hdrDecode"
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    private static let diskCacheDir: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("PLThumbs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private static func diskCacheURL(for url: URL, size: Int) -> URL {
+        let safe = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
+        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970).map { Int($0) } ?? 0
+        return diskCacheDir.appendingPathComponent("\(safe)_\(mtime)_\(size).jpg")
+    }
+
+    /// Helper to run a cancellable blocking decode on a dedicated OperationQueue
+    /// without ever touching Swift Concurrency's cooperative thread pool.
+    private static func enqueueDecode(on queue: OperationQueue, _ work: @escaping () -> UIImage?) async -> UIImage? {
+        if Task.isCancelled { return nil }
+        let op = BlockOperation()
+        let lock = NSLock()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                var resumed = false
+                let finish: (UIImage?) -> Void = { img in
+                    lock.lock()
+                    let shouldResume = !resumed
+                    resumed = true
+                    lock.unlock()
+                    if shouldResume { cont.resume(returning: img) }
+                }
+                op.addExecutionBlock {
+                    if op.isCancelled { finish(nil); return }
+                    let img = autoreleasepool { work() }
+                    finish(img)
+                }
+                op.completionBlock = {
+                    finish(nil)
+                }
+                queue.addOperation(op)
+            }
+        } onCancel: {
+            op.cancel()
+        }
+    }
+
+    /// Async HDR decode routed off the Swift cooperative thread pool.
+    static func loadHDRAsync(from url: URL, maxSide: CGFloat = 2400) async -> UIImage? {
+        await enqueueDecode(on: hdrQueue) { loadHDR(from: url, maxSide: maxSide) }
+    }
+
+    /// Async SDR thumbnail decode routed through the bounded queue + disk cache.
+    static func loadThumbnailSDRAsync(from url: URL, size: Int, vertical: Bool = false) async -> UIImage? {
+        let key = "\(url.path)#\(size)#\(vertical ? "v" : "n")" as NSString
+        if let cached = thumbCache.object(forKey: key) { return cached }
+        return await enqueueDecode(on: thumbQueue) { loadThumbnailSDR(from: url, size: size, vertical: vertical) }
+    }
+
     /// Decodes a HEIC file preserving its ISO / Apple HDR Gain Map for true EDR display (detail view only).
     static func loadHDR(from url: URL, maxSide: CGFloat = 2400) -> UIImage? {
+        #if !targetEnvironment(simulator)
         var cfg = UIImageReader.Configuration()
         cfg.prefersHighDynamicRange = true
-        cfg.preparesImagesForDisplay = true
-        cfg.pixelsPerInch = 0
+        cfg.preparesImagesForDisplay = false
         if maxSide > 0 { cfg.preferredThumbnailSize = CGSize(width: maxSide, height: maxSide) }
         if let img = UIImageReader(configuration: cfg).image(contentsOf: url) {
             return img
         }
+        #endif
         return loadThumbnailSDR(from: url, size: Int(maxSide))
     }
 
     static func loadHDR(from data: Data) -> UIImage? {
+        #if !targetEnvironment(simulator)
         var cfg = UIImageReader.Configuration()
         cfg.prefersHighDynamicRange = true
-        cfg.preparesImagesForDisplay = true
-        return UIImageReader(configuration: cfg).image(data: data) ?? UIImage(data: data)
+        cfg.preparesImagesForDisplay = false
+        if let img = UIImageReader(configuration: cfg).image(data: data) {
+            return img
+        }
+        #endif
+        return UIImage(data: data)
     }
 
-    static func cachedThumbnail(_ url: URL) -> UIImage? {
+    /// Pure RAM lookup safe for synchronous SwiftUI `body` and 120Hz `CADisplayLink` paths (zero disk I/O).
+    static func memoryCachedThumbnail(_ url: URL) -> UIImage? {
         thumbCache.object(forKey: "\(url.path)#320#n" as NSString)
     }
 
-    /// Fast cached SDR thumbnail for instant scrolling in Grid & Filmstrip overviews (zero HDR overhead).
+    static func cachedThumbnail(_ url: URL) -> UIImage? {
+        let key = "\(url.path)#320#n" as NSString
+        if let hit = thumbCache.object(forKey: key) { return hit }
+        // Fast ~0.3ms fallback to tiny 15KB disk JPEG cache so opening a photo
+        // never shows a loading spinner even if NSCache evicted the entry.
+        for size in [320, 480] {
+            let diskURL = diskCacheURL(for: url, size: size)
+            if let data = try? Data(contentsOf: diskURL), let img = UIImage(data: data) {
+                thumbCache.setObject(img, forKey: key, cost: imageCost(img))
+                return img
+            }
+        }
+        return nil
+    }
+
+    /// Fast cached SDR thumbnail (RAM + disk JPEG cache) for instant 120fps scrolling.
     static func loadThumbnailSDR(from url: URL, size: Int, vertical: Bool = false) -> UIImage? {
         let key = "\(url.path)#\(size)#\(vertical ? "v" : "n")" as NSString
-        if let cached = thumbCache.object(forKey: key) { return cached }
+        if size <= 512, let cached = thumbCache.object(forKey: key) { return cached }
+
+        let diskURL = diskCacheURL(for: url, size: size)
+        if size <= 512, let data = try? Data(contentsOf: diskURL), let diskImg = UIImage(data: data) {
+            if vertical && size == 480 {
+                thumbCache.setObject(diskImg, forKey: "\(url.path)#320#n" as NSString, cost: imageCost(diskImg))
+            }
+            let img = vertical ? diskImg.sensorOrientedVertical() : diskImg
+            thumbCache.setObject(img, forKey: key, cost: imageCost(img))
+            return img
+        }
+
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: size,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
         let original = UIImage(cgImage: cg)
-        if vertical && size == 480 {
-            // The grid can use the very same pixel buffer on the reverse transition.
-            thumbCache.setObject(original, forKey: "\(url.path)#320#n" as NSString)
+        if size <= 512 {
+            if let jpeg = original.jpegData(compressionQuality: 0.86) {
+                try? jpeg.write(to: diskURL, options: .atomic)
+            }
+            if vertical && size == 480 {
+                thumbCache.setObject(original, forKey: "\(url.path)#320#n" as NSString, cost: imageCost(original))
+            }
+            let img = vertical ? original.sensorOrientedVertical() : original
+            thumbCache.setObject(img, forKey: key, cost: imageCost(img))
+            return img
         }
-        let img = vertical ? original.sensorOrientedVertical() : original
-        thumbCache.setObject(img, forKey: key)
-        return img
+        return vertical ? original.sensorOrientedVertical() : original
     }
 }
 
@@ -365,6 +537,7 @@ struct LookPicker: View {
     @Binding var selection: Look
     @State private var samples = [Look: UIImage]()
     @Environment(\.dismiss) var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -405,10 +578,12 @@ struct LookPicker: View {
         }
         .preferredColorScheme(.dark)
         .tint(.yellow)
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             let looks = Look.choices
             while !Task.isCancelled {
                 let batch = await Task.detached(priority: .userInitiated) { [preview] in preview.thumbnails(looks) }.value
+                guard !Task.isCancelled else { break }
                 if !batch.isEmpty { samples = batch }
                 try? await Task.sleep(for: .milliseconds(66))
             }
@@ -465,12 +640,12 @@ struct ShotVersion: Identifiable, Hashable {
 struct Shot: Identifiable, Hashable {
     let id: URL
     var versions: [ShotVersion] = []
+    var hasRaw: Bool = false
 
     var stem: URL { id.deletingPathExtension() }
     var baseStemName: String { Self.baseStem(of: id) }
     var baseStemURL: URL { id.deletingLastPathComponent().appendingPathComponent(baseStemName) }
     var raw: URL { baseStemURL.appendingPathExtension("dng") }
-    var hasRaw: Bool { FileManager.default.fileExists(atPath: raw.path) }
     var displayURL: URL { versions.last?.url ?? id }
     var recipe: Recipe? {
         if let v = versions.last?.recipe { return v }
@@ -500,13 +675,17 @@ struct Shot: Identifiable, Hashable {
     /// by original capture timestamp (`PL_yyyyMMdd_HHmmss`, newest first).
     static func list() -> [Shot] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: Developer.docs, includingPropertiesForKeys: nil)) ?? []
-        let primaries = urls.filter { u in
-            let n = u.lastPathComponent
-            return u.pathExtension == "heic" && n.hasPrefix("PL_") && !n.hasSuffix("_apple.heic")
-        }
+        var dngStems = Set<String>()
         var grouped: [String: [URL]] = [:]
-        for u in primaries {
-            grouped[baseStem(of: u), default: []].append(u)
+        for u in urls {
+            let n = u.lastPathComponent
+            guard n.hasPrefix("PL_") else { continue }
+            let ext = u.pathExtension.lowercased()
+            if ext == "dng" {
+                dngStems.insert(u.deletingPathExtension().lastPathComponent)
+            } else if ext == "heic" && !n.hasSuffix("_apple.heic") {
+                grouped[baseStem(of: u), default: []].append(u)
+            }
         }
         return grouped.keys.sorted(by: >).compactMap { base in
             guard let list = grouped[base], !list.isEmpty else { return nil }
@@ -515,7 +694,7 @@ struct Shot: Identifiable, Hashable {
                 return ShotVersion(url: u, label: lbl, order: ord)
             }.sorted { $0.order < $1.order }
             let primaryURL = vers.first?.url ?? list[0]
-            return Shot(id: primaryURL, versions: vers)
+            return Shot(id: primaryURL, versions: vers, hasRaw: dngStems.contains(base))
         }
     }
 
@@ -550,40 +729,29 @@ struct PhotoLibrary: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("galleryStyle") private var galleryStyle: GalleryStyle = .grid
-    @State private var gridSource: URL?
+    @Namespace private var gridZoom
+    @State private var openedPhoto: OpenedPhoto?
+    @State private var activeGridID: URL?
     @State private var gridWidth: CGFloat = 0
-    @State private var expanded = false
-    @State private var closing = false
     @State private var selectedVersion: URL?
-    private struct EditRequest: Hashable {
+    private struct OpenedPhoto: Identifiable, Hashable {
+        let id: URL
+    }
+    private struct EditRequest: Identifiable, Hashable {
+        let id = UUID()
         let shot: Shot
         let url: URL
-    }
-
-    private var gridShot: Shot? {
-        guard let gridSource else { return nil }
-        return shots.first { $0.id == gridSource }
-    }
-
-    private func closeGridPhoto() {
-        guard !closing else { return }
-        closing = true
-        withAnimation(.easeInOut(duration: 0.29), completionCriteria: .removed) {
-            expanded = false
-        } completion: {
-            selectedVersion = nil
-            gridSource = nil
-            closing = false
-        }
+        static func == (lhs: EditRequest, rhs: EditRequest) -> Bool { lhs.id == rhs.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
 
     private var title: String {
-        if let gridShot { return gridShot.baseStemName.prefix(18).replacingOccurrences(of: "PL_", with: "") }
         if zoomedFilmShot != nil { return "胶卷观片" }
         return galleryStyle == .filmstrip ? "胶卷看片台" : "照片与冲洗"
     }
 
     @State private var shots = [Shot]()
+    @State private var loaded = false
     @State private var selecting = false
     @State private var selectedIDs: Set<URL> = []
     @State private var zoomedFilmShot: Shot? = nil
@@ -596,7 +764,7 @@ struct PhotoLibrary: View {
 
     private func toggleSelectionMode() {
         PLHaptics.selection()
-        withAnimation(.snappy(duration: 0.2)) {
+        withAnimation(.spring(duration: reduceMotion ? 0.14 : 0.28, bounce: 0.0)) {
             selecting.toggle()
             if !selecting { selectedIDs.removeAll() }
         }
@@ -608,9 +776,16 @@ struct PhotoLibrary: View {
     private func gridTile(_ shot: Shot) -> some View {
         let checked = selectedIDs.contains(shot.id)
         return Button {
-            guard selecting else { gridSource = shot.id; return }
+            guard selecting else {
+                selectedVersion = nil
+                activeGridID = shot.id
+                openedPhoto = OpenedPhoto(id: shot.id)
+                return
+            }
             PLHaptics.selection()
-            if checked { selectedIDs.remove(shot.id) } else { selectedIDs.insert(shot.id) }
+            withAnimation(.spring(duration: reduceMotion ? 0.12 : 0.24, bounce: 0.12)) {
+                if checked { selectedIDs.remove(shot.id) } else { selectedIDs.insert(shot.id) }
+            }
         } label: {
             Tile(shot: shot)
                 .overlay(alignment: .bottomTrailing) {
@@ -628,9 +803,11 @@ struct PhotoLibrary: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .matchedTransitionSource(id: shot.id, in: gridZoom) { source in
+            source.background(.clear)
+        }
         .accessibilityAddTraits(checked ? .isSelected : [])
         .accessibilityIdentifier("shot-" + shot.id.lastPathComponent)
-        .anchorPreference(key: GridAnchor.self, value: .bounds) { gridSource == shot.id ? $0 : nil }
         .id(shot.id)
     }
 
@@ -640,7 +817,9 @@ struct PhotoLibrary: View {
                 if shots.isEmpty {
                     Color.black.ignoresSafeArea()
                         .overlay {
-                            ContentUnavailableView("暂无照片", systemImage: "photo", description: Text("拍摄后可在这里查看，保留 DNG 可再次冲洗。"))
+                            if loaded {
+                                ContentUnavailableView("暂无照片", systemImage: "photo", description: Text("拍摄后可在这里查看，保留 DNG 可再次冲洗。"))
+                            }
                         }
                 } else if galleryStyle == .filmstrip {
                     FilmstripLightTableContainer(
@@ -648,7 +827,9 @@ struct PhotoLibrary: View {
                         selecting: selecting,
                         selectedIDs: $selectedIDs,
                         zoomedShot: $zoomedFilmShot,
-                        onOpenRawEdit: { shot in withAnimation { rawEditShot = EditRequest(shot: shot, url: shot.displayURL) } }
+                        onOpenRawEdit: { shot in
+                            rawEditShot = EditRequest(shot: shot, url: shot.displayURL)
+                        }
                     )
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.06, anchor: .bottom)))
                     .zIndex(1)
@@ -661,39 +842,17 @@ struct PhotoLibrary: View {
                                 }
                             }
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
-                            .gesture(GridBrush(enabled: selecting && gridSource == nil,
+                            .gesture(GridBrush(enabled: selecting && openedPhoto == nil,
                                                width: gridWidth, columns: Self.columns, spacing: Self.spacing,
                                                shots: shots, selected: $selectedIDs))
                         }
                         .background(Color.black)
-                        .allowsHitTesting(gridSource == nil)
-                        .accessibilityHidden(gridSource != nil)
-                        .overlayPreferenceValue(GridAnchor.self) { anchor in
-                            if let shot = gridShot {
-                                GeometryReader { proxy in
-                                    GridReviewPager(shots: shots, source: $gridSource, current: shot, hasRaw: shot.hasRaw,
-                                                    target: anchor.map { proxy[$0].offsetBy(
-                                                        dx: proxy.frame(in: .global).minX,
-                                                        dy: proxy.frame(in: .global).minY)
-                                                    } ?? .zero,
-                                                    expanded: expanded, selectedVersion: $selectedVersion, close: closeGridPhoto,
-                                                    edit: { shot in
-                                                        withAnimation {
-                                                            rawEditShot = EditRequest(shot: shot, url: selectedVersion ?? shot.displayURL)
-                                                        }
-                                                    })
-                                        .task {
-                                            // Wait for the selected page to lay out at the tile before expanding.
-                                            try? await Task.sleep(for: .milliseconds(32))
-                                            guard !Task.isCancelled, !closing else { return }
-                                            withAnimation(.timingCurve(0.22, 0.72, 0.23, 1, duration: reduceMotion ? 0.15 : 0.36)) { expanded = true }
-                                        }
-                                }
-                                .transition(.identity)
+                        .onChange(of: activeGridID) { _, id in
+                            if let id, openedPhoto != nil {
+                                var tx = Transaction(animation: nil)
+                                tx.disablesAnimations = true
+                                withTransaction(tx) { proxy.scrollTo(id) }
                             }
-                        }
-                        .onChange(of: gridSource) { _, id in
-                            if let id { proxy.scrollTo(id) }
                         }
                     }
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
@@ -702,76 +861,84 @@ struct PhotoLibrary: View {
             .ignoresSafeArea(.container, edges: .bottom)
             .background(Color.black.ignoresSafeArea())
             .toolbar(.hidden, for: .bottomBar)
-            .animation(.easeInOut(duration: reduceMotion ? 0.18 : 0.34), value: galleryStyle)
+            .animation(.spring(duration: reduceMotion ? 0.18 : 0.42, bounce: 0.0), value: galleryStyle)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    ZStack(alignment: .leading) {
-                        if expanded {
-                            Button(action: closeGridPhoto) { Image(systemName: "chevron.left") }
-                                .accessibilityLabel("返回照片与冲洗")
-                                .transition(.opacity)
-                        } else if zoomedFilmShot != nil {
-                            Button {
-                                PLHaptics.impact(.light)
-                                withAnimation(.smooth(duration: 0.34)) { zoomedFilmShot = nil }
-                            } label: {
-                                Label("总览", systemImage: "chevron.left")
-                            }
-                        } else {
-                            HStack(spacing: 8) {
-                                Button(action: switchGallery) {
-                                    Image(systemName: galleryStyle == .filmstrip ? "square.grid.3x3" : "film")
-                                }.accessibilityLabel("切换图库样式")
-                                if !shots.isEmpty {
-                                    Button(selecting ? "取消(\(selectedIDs.count))" : "多选", action: toggleSelectionMode)
-                                        .font(.subheadline.weight(.medium))
-                                }
-                            }
-                            .transition(.opacity)
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    if zoomedFilmShot != nil {
+                        Button {
+                            PLHaptics.impact(.light)
+                            withAnimation(.spring(duration: reduceMotion ? 0.16 : 0.36, bounce: 0.0)) { zoomedFilmShot = nil }
+                        } label: {
+                            Label("总览", systemImage: "chevron.left")
+                        }
+                    } else {
+                        Button(action: switchGallery) {
+                            Image(systemName: galleryStyle == .filmstrip ? "square.grid.3x3" : "film")
+                        }
+                        .accessibilityLabel("切换图库样式")
+                        if !shots.isEmpty {
+                            Button(selecting ? "取消(\(selectedIDs.count))" : "多选", action: toggleSelectionMode)
+                                .font(.subheadline.weight(.medium))
+                                .fixedSize()
                         }
                     }
-                    .buttonStyle(.glass)
-                    .disabled(closing)
-                    .animation(.easeInOut(duration: 0.25), value: expanded)
                 }
-                .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .confirmationAction) {
-                    ZStack(alignment: .trailing) {
-                        if let gridShot, expanded {
-                            ShareLink(item: selectedVersion ?? gridShot.displayURL) {
-                                Label("分享当前成片", systemImage: "square.and.arrow.up")
-                            }
-                            .labelStyle(.iconOnly)
-                            .transition(.opacity)
-                        } else if selecting, !selectedIDs.isEmpty {
-                            ShareLink(items: shots.filter { selectedIDs.contains($0.id) }.map(\.displayURL)) {
-                                Image(systemName: "square.and.arrow.up")
-                            }.accessibilityLabel("分享选中照片")
-                        } else if zoomedFilmShot == nil {
-                            Button("完成") { dismiss() }.fontWeight(.semibold).transition(.opacity)
+                ToolbarItem(placement: .topBarTrailing) {
+                    if selecting, !selectedIDs.isEmpty {
+                        ShareLink(items: shots.filter { selectedIDs.contains($0.id) }.map(\.displayURL)) {
+                            Image(systemName: "square.and.arrow.up")
                         }
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(closing)
-                    .animation(.easeInOut(duration: 0.25), value: expanded)
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
-            .navigationDestination(item: $rawEditShot) { request in
-                Review(shot: request.shot, initialURL: request.url) { url in
-                    shots = Shot.list()
-                    if gridSource == request.shot.id { selectedVersion = url }
-                    if zoomedFilmShot?.id == request.shot.id {
-                        zoomedFilmShot = shots.first { $0.id == request.shot.id }
+                        .accessibilityLabel("分享选中照片")
+                    } else if zoomedFilmShot == nil {
+                        Button("完成") { dismiss() }
+                            .fontWeight(.semibold)
+                            .fixedSize()
                     }
                 }
             }
-            .onAppear { shots = Shot.list() }
+            .navigationDestination(item: $rawEditShot) { request in
+                Review(
+                    shot: request.shot,
+                    initialURL: request.url,
+                    onVersionsChanged: { url in
+                        Task {
+                            let updated = await Task.detached(priority: .userInitiated) { Shot.list() }.value
+                            shots = updated
+                            if zoomedFilmShot?.id == request.shot.id {
+                                zoomedFilmShot = updated.first { $0.id == request.shot.id }
+                            }
+                        }
+                    }
+                )
+            }
+            .task {
+                let updated = await Task.detached(priority: .userInitiated) { Shot.list() }.value
+                if updated != shots { shots = updated }
+                loaded = true
+            }
+        }
+        // Grid Detail presented in its own fullScreenCover + NavigationStack with native iOS Zoom Transition.
+        // Avoids sibling navigationDestination conflicts and gives 100% native pull-to-dismiss at any angle.
+        .fullScreenCover(item: $openedPhoto) { opened in
+            GridReviewPager(
+                shots: shots,
+                activeID: $activeGridID,
+                initialID: opened.id,
+                selectedVersion: $selectedVersion,
+                onVersionsChanged: { shotID, newURL in
+                    Task {
+                        let updated = await Task.detached(priority: .userInitiated) { Shot.list() }.value
+                        shots = updated
+                        if activeGridID == shotID { selectedVersion = newURL }
+                    }
+                }
+            )
+            .navigationTransition(.zoom(sourceID: activeGridID ?? opened.id, in: gridZoom))
         }
         // A detail swipe belongs to the inner zoom transition, even for a fast flick.
-        .interactiveDismissDisabled(gridSource != nil || zoomedFilmShot != nil || rawEditShot != nil)
+        .interactiveDismissDisabled(openedPhoto != nil || zoomedFilmShot != nil || rawEditShot != nil)
         .preferredColorScheme(.dark)
         .tint(.yellow)
     }
@@ -783,7 +950,7 @@ struct PhotoLibrary: View {
         var body: some View {
             Color.white.opacity(0.08).aspectRatio(1, contentMode: .fit)
                 .overlay {
-                    if let image = image ?? HDRLoader.cachedThumbnail(shot.displayURL) {
+                    if let image = image ?? HDRLoader.memoryCachedThumbnail(shot.displayURL) {
                         Image(uiImage: image).resizable().scaledToFill()
                     }
                 }
@@ -810,9 +977,11 @@ struct PhotoLibrary: View {
                 }
                 .task(id: shot.displayURL) {
                     let url = shot.displayURL
-                    image = await Task.detached(priority: .userInitiated) {
-                        HDRLoader.loadThumbnailSDR(from: url, size: 320)
-                    }.value
+                    if let cached = HDRLoader.memoryCachedThumbnail(url) {
+                        image = cached
+                        return
+                    }
+                    image = await HDRLoader.loadThumbnailSDRAsync(from: url, size: 320)
                 }
         }
     }
@@ -894,33 +1063,27 @@ private struct GridBrush: UIGestureRecognizerRepresentable {
     }
 }
 
-private struct GridAnchor: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = value ?? nextValue()
-    }
-}
-
-/// Keep the current page and both neighbours decoded for the lifetime of the pager.
-/// Changing direction should never replace a loaded image with its SDR thumbnail.
+/// Keep the current page and nearby neighbours decoded in an LRU window of 7
+/// so rapid back-and-forth swiping never re-decodes or flashes SDR thumbnails.
 @MainActor @Observable
 private final class GridPhotoStore {
     private(set) var images: [URL: UIImage] = [:]
 
     func prepare(_ shots: [Shot], around id: URL) async {
         guard let index = shots.firstIndex(where: { $0.id == id }) else { return }
-        let urls = [index, index + 1, index - 1].filter { shots.indices.contains($0) }.map { shots[$0].displayURL }
-        images = images.filter { urls.contains($0.key) }
-        await withTaskGroup(of: (URL, UIImage?).self) { group in
-            for url in urls where images[url] == nil {
-                group.addTask(priority: url == urls.first ? .userInitiated : .utility) {
-                    guard !Task.isCancelled else { return (url, nil) }
-                    return (url, HDRLoader.loadHDR(from: url, maxSide: 2400))
-                }
-            }
-            for await (url, image) in group {
+        let keepIndices = [index, index + 1, index - 1, index + 2, index - 2, index + 3, index - 3].filter { shots.indices.contains($0) }
+        let keepURLs = Set(keepIndices.map { shots[$0].displayURL })
+        images = images.filter { keepURLs.contains($0.key) }
+
+        // Prioritize the active photo first, then ±1 and ±2 neighbours so rapid swipes never flash.
+        let loadIndices = [index, index + 1, index - 1, index + 2, index - 2].filter { shots.indices.contains($0) }
+        for i in loadIndices {
+            guard !Task.isCancelled else { return }
+            let url = shots[i].displayURL
+            if images[url] != nil { continue }
+            if let img = await HDRLoader.loadHDRAsync(from: url, maxSide: 2400) {
                 guard !Task.isCancelled else { return }
-                images[url] = image
+                images[url] = img
             }
         }
     }
@@ -928,278 +1091,237 @@ private final class GridPhotoStore {
 
 struct GridReviewPager: View {
     let shots: [Shot]
-    @Binding var source: URL?
-    let current: Shot
-    let hasRaw: Bool
-    let target: CGRect
-    let expanded: Bool
+    @Binding var activeID: URL?
+    let initialID: URL
     @Binding var selectedVersion: URL?
-    let close: () -> Void
-    let edit: (Shot) -> Void
-    @State private var drag = CGSize.zero
+    let onVersionsChanged: (URL, URL) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var currentID: URL
+    @State private var chromeHidden = false
     @State private var store = GridPhotoStore()
-    @State private var revealed = false
+    @State private var versionImage: (url: URL, image: UIImage)?
+    @State private var editRequest: EditTarget?
 
-    private var pages: [PhotoPages.Page] {
-        guard let i = shots.firstIndex(where: { $0.id == current.id }) else { return [] }
-        return shots[max(0, i - 1)...min(shots.count - 1, i + 1)].map { shot in
-            let url = shot.displayURL
-            return PhotoPages.Page(id: shot.id, url: url,
-                                   image: store.images[url] ?? HDRLoader.cachedThumbnail(url))
-        }
-    }
-
-    var body: some View {
-        let progress = min(1, drag.height / 240)
-        let opacity = expanded ? 1 - progress : 0
-        ZStack {
-            // Only the transparent pager travels. The black scrim stays screen-sized.
-            Color.black.ignoresSafeArea().opacity(opacity)
-            SingleHDRPhotoPage(shot: current, hasRaw: hasRaw, onEditRaw: { edit(current) },
-                               target: target, expanded: expanded,
-                               pages: pages, onPage: { id in
-                                   if expanded { selectedVersion = nil; source = id }
-                               },
-                               hdrAmount: revealed && expanded ? 1 - progress : 0,
-                               controlsOpacity: max(0, opacity * 4 - 3), selection: $selectedVersion,
-                               onPull: { translation, finish in
-                                   guard expanded else { return }
-                                   if translation == .zero {
-                                       withAnimation(.smooth(duration: 0.29)) { drag = .zero }
-                                       if finish { close() }
-                                   } else { drag = translation }
-                               })
-            .scaleEffect(expanded ? 1 - 0.2 * progress : 1)
-            .offset(expanded ? drag : .zero)
-        }
-        .task(id: current.displayURL) { await store.prepare(shots, around: current.id) }
-        .onChange(of: current.id) { _, _ in revealed = true }
-        .onChange(of: expanded && store.images[current.displayURL] != nil, initial: true) { _, ready in
-            guard ready, !revealed else { return }
-            withAnimation(.easeInOut(duration: 0.42)) { revealed = true }
-        }
-    }
-}
-
-// The paging scroll view only handles horizontal swipes at fit scale.
-// Keep the actual zoom views alive as they move between neighbouring slots.
-struct PhotoPages: UIViewRepresentable, Animatable {
-    struct Page {
-        let id: URL
+    private struct EditTarget: Identifiable, Hashable {
+        let id = UUID()
+        let shot: Shot
         let url: URL
-        let image: UIImage?
-    }
-    let pages: [Page]
-    let current: URL
-    let viewport: CGSize
-    var hdrAmount: CGFloat
-    var tile: CGRect = .zero
-    var progress: CGFloat = 1
-    let onPage: (URL) -> Void
-    let onPull: (CGSize, Bool) -> Void
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { .init(hdrAmount, progress) }
-        set { hdrAmount = newValue.first; progress = newValue.second }
+        static func == (lhs: EditTarget, rhs: EditTarget) -> Bool { lhs.id == rhs.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
 
-    func makeUIView(context: Context) -> Pager { Pager() }
-    func updateUIView(_ view: Pager, context: Context) { view.update(self) }
-
-    final class Pager: UIScrollView, UIScrollViewDelegate {
-        private var views: [URL: PhotoScrollView] = [:]
-        private var ids: [URL] = []
-        private var active: URL?
-        private var onPage: ((URL) -> Void)?
-        private var lastSize = CGSize.zero
-
-        init() {
-            super.init(frame: .zero)
-            delegate = self
-            isPagingEnabled = true
-            showsHorizontalScrollIndicator = false
-            contentInsetAdjustmentBehavior = .never
-            panGestureRecognizer.maximumNumberOfTouches = 1
-            delaysContentTouches = false
-        }
-
-        required init?(coder: NSCoder) { fatalError() }
-
-        override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-            if gesture === panGestureRecognizer {
-                let v = panGestureRecognizer.velocity(in: self)
-                guard abs(v.x) > abs(v.y), let active,
-                      views[active]?.atRest == true else { return false }
-            }
-            return super.gestureRecognizerShouldBegin(gesture)
-        }
-
-        func update(_ model: PhotoPages) {
-            onPage = model.onPage
-            let transitioning = model.progress < 0.9999 && !model.tile.isEmpty
-            if clipsToBounds == transitioning { clipsToBounds = !transitioning }
-            if isUserInteractionEnabled == transitioning { isUserInteractionEnabled = !transitioning }
-            let next = model.pages.map(\.id)
-            if ids != next || active != model.current {
-                for id in ids where !next.contains(id) {
-                    views.removeValue(forKey: id)?.removeFromSuperview()
-                }
-                ids = next
-                active = model.current
-                lastSize = .zero
-                setNeedsLayout()
-            }
-            for page in model.pages {
-                guard let image = page.image else { continue }
-                let view: PhotoScrollView
-                if let existing = views[page.id] {
-                    view = existing
-                } else {
-                    view = PhotoScrollView()
-                    views[page.id] = view
-                    addSubview(view)
-                    // The pager declines vertical or zoomed pans in shouldBegin.
-                    // Give it first refusal before the nested scroll view pans.
-                    view.panGestureRecognizer.require(toFail: panGestureRecognizer)
-                    lastSize = .zero
-                    setNeedsLayout()
-                }
-                let selected = page.id == active
-                view.isHidden = transitioning && !selected
-                view.setTransition(from: selected ? model.tile : .zero, progress: model.progress)
-                if view.isUserInteractionEnabled != selected {
-                    view.isUserInteractionEnabled = selected
-                    view.accessibilityElementsHidden = !selected
-                }
-                view.configure(image, url: page.url, viewport: model.viewport,
-                               hdrAmount: selected ? model.hdrAmount : 1,
-                               onPull: selected ? model.onPull : nil)
-            }
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            let size = bounds.size
-            guard lastSize != size, size.width > 0, size.height > 0, let active,
-                  let slot = ids.firstIndex(of: active) else { return }
-            lastSize = size
-            contentSize = CGSize(width: size.width * CGFloat(ids.count), height: size.height)
-            for (i, id) in ids.enumerated() {
-                views[id]?.frame = CGRect(x: CGFloat(i) * size.width, y: 0,
-                                          width: size.width, height: size.height)
-            }
-            if !isDragging && !isDecelerating {
-                contentOffset = CGPoint(x: CGFloat(slot) * size.width, y: 0)
-            }
-        }
-
-        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            if !decelerate { settle() }
-        }
-        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
-
-        private func settle() {
-            guard bounds.width > 0 else { return }
-            let index = Int((contentOffset.x / bounds.width).rounded())
-            if ids.indices.contains(index), ids[index] != active { onPage?(ids[index]) }
-        }
+    init(shots: [Shot], activeID: Binding<URL?>, initialID: URL,
+         selectedVersion: Binding<URL?>, onVersionsChanged: @escaping (URL, URL) -> Void) {
+        self.shots = shots
+        self._activeID = activeID
+        self.initialID = initialID
+        self._selectedVersion = selectedVersion
+        self.onVersionsChanged = onVersionsChanged
+        self._currentID = State(initialValue: activeID.wrappedValue ?? initialID)
     }
-}
 
-private struct SingleHDRPhotoPage: View {
-    let shot: Shot
-    let hasRaw: Bool
-    let onEditRaw: () -> Void
-    let target: CGRect
-    let expanded: Bool
-    let pages: [PhotoPages.Page]
-    let onPage: (URL) -> Void
-    let hdrAmount: CGFloat
-    let controlsOpacity: CGFloat
-    @Binding var selection: URL?
-    @State private var version: (url: URL, image: UIImage)?
-    let onPull: (CGSize, Bool) -> Void
-
+    private var currentIndex: Int {
+        shots.firstIndex(where: { $0.id == currentID }) ?? 0
+    }
+    private var current: Shot? {
+        shots.indices.contains(currentIndex) ? shots[currentIndex] : shots.first
+    }
+    private var currentURL: URL? {
+        guard let current else { return nil }
+        return selectedVersion ?? current.displayURL
+    }
     private var versions: [ShotVersion] {
-        shot.versions.isEmpty ? [ShotVersion(url: shot.id, label: "原片", order: 1)] : shot.versions
-    }
-    private var currentURL: URL {
-        if let selection { return selection }
-        return shot.displayURL
-    }
-
-    private var visiblePages: [PhotoPages.Page] {
-        guard currentURL != shot.displayURL else { return pages }
-        let image = version?.url == currentURL ? version?.image : HDRLoader.cachedThumbnail(currentURL)
-        return pages.map { $0.id == shot.id ? .init(id: shot.id, url: currentURL, image: image) : $0 }
+        guard let current else { return [] }
+        return current.versions.isEmpty ? [ShotVersion(url: current.id, label: "原片", order: 1)] : current.versions
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            if versions.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(versions) { v in
-                            let sel = v.url == currentURL
-                            Button {
-                                PLHaptics.selection()
-                                selection = v.url
-                            } label: {
-                                Text(v.label)
-                                    .font(.system(size: 12, weight: sel ? .bold : .medium, design: .rounded))
-                                    .foregroundStyle(sel ? .black : .white.opacity(0.85))
-                                    .padding(.horizontal, 12).padding(.vertical, 5)
-                                    .background(sel ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
+        NavigationStack {
+            ZStack {
+                // Host TabView in an overlay over an ignoresSafeArea canvas so NavigationStack's
+                // top bar inset NEVER pushes TabView down or shifts photo height during transitions.
+                Color.black
+                    .ignoresSafeArea()
+                    .overlay {
+                        TabView(selection: $currentID) {
+                            ForEach(shots) { shot in
+                                GridPageCell(
+                                    shot: shot,
+                                    selectedVersion: shot.id == currentID ? selectedVersion : nil,
+                                    versionImage: shot.id == currentID ? versionImage : nil,
+                                    store: store,
+                                    onTap: {
+                                        withAnimation(.spring(duration: reduceMotion ? 0.14 : 0.30, bounce: 0.0)) {
+                                            chromeHidden.toggle()
+                                        }
+                                    }
+                                )
+                                .ignoresSafeArea()
+                                .tag(shot.id)
                             }
                         }
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+                        .ignoresSafeArea()
                     }
-                    .padding(.horizontal, 16)
-                }
-                .padding(.top, 4)
-                .opacity(controlsOpacity)
-            }
+                    .ignoresSafeArea()
 
-            Color.clear
-                .overlay {
-                    GeometryReader { geo in
-                        if visiblePages.contains(where: { $0.id == shot.id && $0.image != nil }) {
-                            let area = geo.frame(in: .global)
-                            PhotoPages(pages: visiblePages, current: shot.id, viewport: geo.size,
-                                       hdrAmount: hdrAmount,
-                                       tile: target.offsetBy(dx: -area.minX, dy: -area.minY),
-                                       progress: expanded ? 1 : 0, onPage: onPage, onPull: onPull)
-                                .frame(width: geo.size.width, height: geo.size.height)
-                        } else {
-                            ProgressView().tint(.yellow).frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Floating version pills (top) and RAW 冲洗 button (bottom)
+                if let current {
+                    VStack {
+                        if versions.count > 1 {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(versions) { v in
+                                        let sel = v.url == (currentURL ?? current.displayURL)
+                                        Button {
+                                            PLHaptics.selection()
+                                            withAnimation(.spring(duration: reduceMotion ? 0.12 : 0.26, bounce: 0.08)) {
+                                                selectedVersion = v.url
+                                            }
+                                        } label: {
+                                            Text(v.label)
+                                                .font(.system(size: 12, weight: sel ? .bold : .medium, design: .rounded))
+                                                .foregroundStyle(sel ? .black : .white.opacity(0.9))
+                                                .padding(.horizontal, 12).padding(.vertical, 5)
+                                                .background(sel ? Color.yellow : Color.black.opacity(0.55), in: Capsule())
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                            }
+                            .padding(.top, 8)
                         }
+                        Spacer()
+                        Group {
+                            if current.hasRaw {
+                                Button("RAW 冲洗") {
+                                    editRequest = EditTarget(shot: current, url: currentURL ?? current.displayURL)
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .buttonStyle(.glassProminent)
+                                .tint(.yellow)
+                                .foregroundStyle(.black)
+                                .accessibilityIdentifier("editRaw")
+                            } else {
+                                Text("没有配套 DNG，仅可查看成片")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(.black.opacity(0.55), in: Capsule())
+                            }
+                        }
+                        .padding(.bottom, 16)
+                    }
+                    .opacity(chromeHidden ? 0 : 1)
+                    .allowsHitTesting(!chromeHidden)
+                }
+            }
+            .containerBackground(.black, for: .navigation)
+            .navigationTitle(current?.baseStemName.prefix(18).replacingOccurrences(of: "PL_", with: "") ?? "")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar(chromeHidden ? .hidden : .visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .tint(.yellow)
+                    .accessibilityLabel("返回照片与冲洗")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if let current {
+                        ShareLink(item: currentURL ?? current.displayURL) {
+                            Label("分享当前成片", systemImage: "square.and.arrow.up")
+                        }
+                        .labelStyle(.iconOnly)
+                        .tint(.yellow)
                     }
                 }
-
-            Group {
-                if hasRaw {
-                    Button("RAW 冲洗") { onEditRaw() }
-                        .font(.subheadline.weight(.semibold))
-                        .buttonStyle(.glassProminent)
-                        .tint(.yellow)
-                        .foregroundStyle(.black)
-                        .padding(.bottom, 10)
-                        .accessibilityIdentifier("editRaw")
-                } else {
-                    Text("没有配套 DNG，仅可查看成片")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .padding(.bottom, 10)
+            }
+            .navigationDestination(item: $editRequest) { req in
+                Review(
+                    shot: req.shot,
+                    initialURL: req.url,
+                    initialImage: (versionImage?.url == req.url ? versionImage?.image : nil) ?? store.images[req.url],
+                    onVersionsChanged: { newURL in
+                        onVersionsChanged(req.shot.id, newURL)
+                    }
+                )
+            }
+            .onChange(of: currentID) { _, id in
+                selectedVersion = nil
+                versionImage = nil
+                activeID = id
+            }
+            .task(id: current?.displayURL ?? currentID) {
+                await store.prepare(shots, around: currentID)
+            }
+            .task(id: currentURL) {
+                guard let url = currentURL, let current, url != current.displayURL else { return }
+                if let full = await HDRLoader.loadHDRAsync(from: url, maxSide: 2400) {
+                    guard !Task.isCancelled else { return }
+                    versionImage = (url, full)
                 }
-            }.padding(.bottom, 24).opacity(controlsOpacity)
+            }
         }
-        .task(id: currentURL) {
-            let url = currentURL
-            guard url != shot.displayURL else { return }
-            let full = await Task.detached(priority: .userInitiated) {
-                HDRLoader.loadHDR(from: url, maxSide: 2400)
-            }.value
-            guard !Task.isCancelled, let full else { return }
-            version = (url, full)
+        .preferredColorScheme(.dark)
+        .tint(.yellow)
+    }
+}
+
+/// Isolated per-page cell that observes `GridPhotoStore` for its own URL only,
+/// preventing neighbour decodes from rebuilding the entire `TabView` mid-swipe.
+private struct GridPageCell: View {
+    let shot: Shot
+    let selectedVersion: URL?
+    let versionImage: (url: URL, image: UIImage)?
+    let store: GridPhotoStore
+    let onTap: () -> Void
+    @State private var asyncThumb: UIImage?
+
+    var body: some View {
+        let url = selectedVersion ?? shot.displayURL
+        let full: UIImage? = {
+            if url != shot.displayURL {
+                return versionImage?.url == url ? versionImage?.image : nil
+            }
+            return store.images[url]
+        }()
+        let fallback = HDRLoader.memoryCachedThumbnail(url) ?? asyncThumb ?? store.images[shot.displayURL]
+        PhotoZoomCanvas(
+            image: full ?? fallback,
+            url: url,
+            isHDRReady: full != nil,
+            onTap: onTap
+        )
+        .task(id: url) {
+            if full == nil && HDRLoader.memoryCachedThumbnail(url) == nil {
+                asyncThumb = await HDRLoader.loadThumbnailSDRAsync(from: url, size: 320)
+            }
         }
+    }
+}
+
+/// Thin UIViewRepresentable wrapping a single `PhotoScrollView` for one page of `TabView`.
+private struct PhotoZoomCanvas: UIViewRepresentable {
+    let image: UIImage?
+    let url: URL
+    let isHDRReady: Bool
+    let onTap: () -> Void
+
+    func makeUIView(context: Context) -> PhotoScrollView { PhotoScrollView() }
+
+    func updateUIView(_ view: PhotoScrollView, context: Context) {
+        guard let image else { return }
+        // Pin viewport to the window/screen size so NavigationBar layout transitions
+        // never shift or resize the photo height on open or chrome toggle.
+        let screenSize = view.window?.bounds.size ?? UIScreen.main.bounds.size
+        view.configure(image, url: url, viewport: screenSize,
+                       hdrAmount: isHDRReady ? 1 : 0,
+                       isHDRReady: isHDRReady,
+                       onTap: onTap)
     }
 }
 
@@ -1227,7 +1349,7 @@ private struct FilmLayout {
         gap = max(16, min(32, (size.width - 2 * gate * 1.4) / 3))
         inset = max(0, (size.width - 2 * gate * 1.4 - gap) / 2)
         top = max(0, (size.height - CGFloat(rows) * gate * 1.56) / 2)
-        largeGate = max(1, min((size.width - 36) / 1.4, (size.height - 134) / 1.56))
+        largeGate = max(1, min((size.width - 36) / 1.4, (size.height - 168) / 1.56))
     }
 
     func center(_ index: Int, scroll: CGFloat) -> CGPoint {
@@ -1332,9 +1454,64 @@ private struct FilmSurface: UIViewRepresentable {
             if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
         }
         table.onFocus = { shot in
-            withAnimation(.easeOut(duration: 0.2)) { active = shot }
+            let duration = UIAccessibility.isReduceMotionEnabled ? 0.14 : 0.32
+            withAnimation(.spring(duration: duration, bounce: 0.0)) { active = shot }
         }
         table.configure(shots, selecting: selecting, selection: selection, active: active)
+    }
+}
+
+/// Exact analytical 1D damped harmonic oscillator for frame-rate-independent
+/// physical spring motion with full gesture velocity preservation.
+private struct Spring1D {
+    var value: CGFloat
+    var velocity: CGFloat = 0
+
+    mutating func step(to target: CGFloat, dt: Double, response: Double, dampingRatio: Double) -> Bool {
+        let dt = min(max(dt, 1.0 / 240.0), 1.0 / 20.0)
+        let omega = 2.0 * .pi / max(0.05, response)
+        let x0 = Double(value - target)
+        let v0 = Double(velocity)
+        let zeta = max(0.2, dampingRatio)
+
+        let x: Double
+        let v: Double
+        if abs(zeta - 1.0) < 1e-4 {
+            let expTerm = exp(-omega * dt)
+            let c1 = x0
+            let c2 = v0 + omega * x0
+            x = (c1 + c2 * dt) * expTerm
+            v = (c2 - omega * (c1 + c2 * dt)) * expTerm
+        } else if zeta < 1.0 {
+            let omegaD = omega * sqrt(1.0 - zeta * zeta)
+            let expTerm = exp(-zeta * omega * dt)
+            let cosTerm = cos(omegaD * dt)
+            let sinTerm = sin(omegaD * dt)
+            let c1 = x0
+            let c2 = (v0 + zeta * omega * x0) / omegaD
+            x = expTerm * (c1 * cosTerm + c2 * sinTerm)
+            v = expTerm * ((c2 * omegaD - c1 * zeta * omega) * cosTerm
+                           - (c1 * omegaD + c2 * zeta * omega) * sinTerm)
+        } else {
+            let s = sqrt(zeta * zeta - 1.0)
+            let r1 = -omega * (zeta - s)
+            let r2 = -omega * (zeta + s)
+            let c1 = (v0 - r2 * x0) / (r1 - r2)
+            let c2 = x0 - c1
+            let e1 = exp(r1 * dt)
+            let e2 = exp(r2 * dt)
+            x = c1 * e1 + c2 * e2
+            v = c1 * r1 * e1 + c2 * r2 * e2
+        }
+
+        value = target + CGFloat(x)
+        velocity = CGFloat(v)
+        let settled = abs(x) < 0.0005 && abs(v) < 0.002
+        if settled {
+            value = target
+            velocity = 0
+        }
+        return settled
     }
 }
 
@@ -1352,14 +1529,25 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
 
     private var target: Int?
     private var anchor = 0
-    private var position: CGFloat = 0
-    private var zoom: CGFloat = 0
+    private var positionSpring = Spring1D(value: 0)
+    private var zoomSpring = Spring1D(value: 0)
+    private var position: CGFloat {
+        get { positionSpring.value }
+        set { positionSpring.value = newValue }
+    }
+    private var zoom: CGFloat {
+        get { zoomSpring.value }
+        set { zoomSpring.value = newValue }
+    }
     private var startPosition: CGFloat = 0
     private var returnDirection: CGFloat = 0
     private var startZoom: CGFloat = 1
+    private var isOpening = false
     private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(dragFilm))
     private var link: CADisplayLink?
-    private var motion: (time: CFTimeInterval, duration: Double, zoom: CGFloat, position: CGFloat)?
+    private var lastTimestamp: CFTimeInterval = 0
+    private var zoomSpec: (response: Double, damping: Double) = (0.42, 0.94)
+    private var positionSpec: (response: Double, damping: Double) = (0.36, 0.88)
     private var layout: FilmLayout { FilmLayout(bounds.size) }
 
     init() {
@@ -1385,9 +1573,12 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
-            stop()
+            stop(resetVelocity: true)
             zoom = target == nil ? 0 : 1
             position = CGFloat(target ?? 0)
+            scroll.isScrollEnabled = target == nil
+        } else {
+            setNeedsLayout()
         }
     }
 
@@ -1400,7 +1591,9 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
         if next != target {
             focus(next, notify: false)
         } else if changed {
-            UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            let duration = UIAccessibility.isReduceMotionEnabled ? 0.14 : 0.30
+            UIView.animate(springDuration: duration, bounce: 0.0, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.render()
             }
         }
@@ -1440,24 +1633,28 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
         else { focus(i) }
     }
 
-    private func focus(_ next: Int?, notify: Bool = true) {
+    private func focus(_ next: Int?, notify: Bool = true, zoomVelocity: CGFloat? = nil, positionVelocity: CGFloat? = nil) {
         let opening = target == nil
         if let next {
             guard shots.indices.contains(next) else { return }
             if opening {
                 scroll.setContentOffset(scroll.contentOffset, animated: false)
                 scroll.isScrollEnabled = false
-                position = CGFloat(next)
+                positionSpring = Spring1D(value: CGFloat(next))
             }
             anchor = next
             accessibilityLabel = "第 \(next + 1) 帧，共 \(shots.count) 帧"
         }
+        isOpening = opening && next != nil
         target = next
         isAccessibilityElement = next != nil
         pan.isEnabled = next != nil
         if notify { onFocus?(next.map { shots[$0] }) }
-        // Continue from the finger's progress instead of replaying a full close.
-        animate(duration: next == nil ? 0.13 + 0.18 * Double(zoom) : (opening ? 0.36 : 0.31))
+        if let zoomVelocity { zoomSpring.velocity = zoomVelocity }
+        if let positionVelocity { positionSpring.velocity = positionVelocity }
+        let zSpec: (Double, Double) = next == nil ? (0.36, 1.0) : (opening ? (0.42, 0.94) : (0.34, 0.94))
+        let pSpec: (Double, Double) = (0.36, 0.88)
+        animate(zoomSpec: zSpec, positionSpec: pSpec)
     }
 
     override func accessibilityIncrement() { if let target { focus(target + 1) } }
@@ -1480,7 +1677,7 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
         let pitch = layout.advance
         switch gesture.state {
         case .began:
-            stop()
+            stop(resetVelocity: true)
             returnDirection = abs(v.x) > abs(v.y) ? (v.x < 0 ? -1 : 1) : 0
             startZoom = zoom
             startPosition = position
@@ -1496,32 +1693,62 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
             render()
         case .ended:
             if returnDirection != 0 {
+                let span = max(1, bounds.width * 0.76)
+                let zVel = min(12, max(-12, -returnDirection * v.x / span))
                 let distance = returnDirection * d.x
-                if distance > 80 || distance + returnDirection * v.x * 0.12 > 160 { focus(nil) }
-                else { animate(duration: 0.24) }
+                if distance > 80 || distance + returnDirection * v.x * 0.12 > 160 {
+                    focus(nil, zoomVelocity: zVel)
+                } else {
+                    zoomSpring.velocity = zVel
+                    animate(zoomSpec: (0.34, 0.92), positionSpec: (0.34, 0.90))
+                }
             } else {
+                let pVel = min(18, max(-18, -v.y / max(1, pitch)))
+                // Crisp 1-frame mechanical film advance so a normal swipe never skips two frames.
                 let step = abs(v.y) > 500 ? -v.y : -d.y
                 let next = target + (step > 0 ? 1 : -1)
                 if (abs(d.y) > pitch * 0.20 || abs(v.y) > 500), shots.indices.contains(next) {
                     PLHaptics.selection()
-                    focus(next)
-                } else { animate(duration: 0.24) }
+                    focus(next, positionVelocity: pVel)
+                } else {
+                    positionSpring.velocity = pVel
+                    animate(zoomSpec: (0.34, 0.94), positionSpec: (0.34, 0.88))
+                }
             }
-        case .cancelled, .failed: animate(duration: 0.24)
+        case .cancelled, .failed:
+            animate(zoomSpec: (0.34, 0.94), positionSpec: (0.34, 0.88))
         default: break
         }
     }
 
-    private func stop() {
+    private func stop(resetVelocity: Bool = false) {
         link?.invalidate()
         link = nil
-        motion = nil
+        lastTimestamp = 0
+        if resetVelocity {
+            zoomSpring.velocity = 0
+            positionSpring.velocity = 0
+        }
     }
 
-    private func animate(duration: Double) {
+    private func animate(zoomSpec: (Double, Double), positionSpec: (Double, Double)) {
         stop()
-        if zoom == 1 { revealAnchor() }
-        motion = (CACurrentMediaTime(), UIAccessibility.isReduceMotionEnabled ? 0.12 : duration, zoom, position)
+        if zoom >= 0.999 { revealAnchor() }
+        guard window != nil else {
+            zoomSpring = Spring1D(value: target == nil ? 0 : 1)
+            positionSpring = Spring1D(value: CGFloat(anchor))
+            isOpening = false
+            scroll.isScrollEnabled = target == nil
+            render()
+            return
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            self.zoomSpec = (0.16, 1.0)
+            self.positionSpec = (0.16, 1.0)
+        } else {
+            self.zoomSpec = zoomSpec
+            self.positionSpec = positionSpec
+        }
         let display = CADisplayLink(target: self, selector: #selector(step(_:)))
         display.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         display.add(to: .main, forMode: .common)
@@ -1530,17 +1757,16 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
     }
 
     @objc private func step(_ display: CADisplayLink) {
-        guard let motion else { return }
-        let t = min(1, max(0, (display.targetTimestamp - motion.time) / motion.duration))
-        let ease = 1 - (1 - t) * (1 - t) * (1 - t)
+        let dt = lastTimestamp == 0 ? (1.0 / 120.0) : (display.targetTimestamp - lastTimestamp)
+        lastTimestamp = display.targetTimestamp
         let endZoom: CGFloat = target == nil ? 0 : 1
-        let z = motion.zoom == 0 || endZoom == 0 ? t * t * (3 - 2 * t) : ease
-        zoom = motion.zoom + (endZoom - motion.zoom) * z
-        position = motion.position + (CGFloat(anchor) - motion.position) * ease
-        if t >= 1 {
-            stop()
+        let zoomSettled = zoomSpring.step(to: endZoom, dt: dt, response: zoomSpec.response, dampingRatio: zoomSpec.damping)
+        let posSettled = positionSpring.step(to: CGFloat(anchor), dt: dt, response: positionSpec.response, dampingRatio: positionSpec.damping)
+        if zoomSettled && posSettled {
+            stop(resetVelocity: true)
             zoom = endZoom
             position = CGFloat(anchor)
+            isOpening = false
             scroll.isScrollEnabled = target == nil
         }
         render()
@@ -1555,7 +1781,8 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
         let first = min(shots.count, visibleColumns.lowerBound * l.rows)
         let last = min(shots.count, visibleColumns.upperBound * l.rows)
         var needed = Set(first..<last)
-        if target != nil || zoom > 0 {
+        let clampedZoom = min(1, max(0, zoom))
+        if target != nil || clampedZoom > 0 {
             let middle = max(0, min(shots.count - 1, Int(position.rounded())))
             needed.formUnion(max(0, middle - 2)...min(shots.count - 1, middle + 2))
         }
@@ -1564,14 +1791,15 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
             cells.removeValue(forKey: i)?.removeFromSuperview()
         }
 
-        shade.alpha = selecting ? 0.76 : 0.96 * zoom
-        lamp.alpha = zoom
+        shade.alpha = selecting ? 0.76 : 0.96 * clampedZoom
+        lamp.alpha = clampedZoom
         let gate = l.gate + (l.largeGate - l.gate) * zoom
         let source = l.center(anchor, scroll: offset)
         let cx = source.x + (bounds.midX - source.x) * zoom
         // The navigation bar is outside the table. Use the window midpoint for
         // both the transported frame and its diffuser, even during rotation.
-        let screenY = window.map { convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), from: $0).y } ?? bounds.midY
+        let rawScreenY = window.map { convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), from: $0).y } ?? bounds.midY
+        let screenY = max(48 + l.advance / 2, rawScreenY)
         let cy = source.y + (screenY - source.y) * zoom
         // Move one full-size light with the selected frame on entry/exit.
         // During transport cx/cy stay fixed while the strip slides past them.
@@ -1593,7 +1821,7 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
             }
             let sameStrip = i / l.rows == anchor / l.rows
             let origin = l.center(i, scroll: offset)
-            let inReel = sameStrip || zoom >= 0.55
+            let inReel = sameStrip || clampedZoom >= 0.55
             let y: CGFloat
             let x: CGFloat
             if inReel {
@@ -1606,14 +1834,14 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
                 x = cx + (origin.x - source.x) * scale
                 y = cy + (origin.y - source.y) * scale
             }
-            let visible = sameStrip ? 1 : (inReel ? (zoom - 0.55) / 0.45 : 1 - zoom / 0.55)
+            let visible = sameStrip ? 1 : (inReel ? (clampedZoom - 0.55) / 0.45 : 1 - clampedZoom / 0.55)
             let selected = selection.contains(shot.id)
             // Retain buffered thumbnails, but don't transform or composite offscreen
             // strips during zoom. Refresh them all before free scrolling resumes.
             let offscreen = abs(x - bounds.midX) > bounds.width / 2 + gate * 0.71
                 || abs(y - bounds.midY) > bounds.height / 2 + gate * 0.79
-            let detail = zoom > 0 && abs(CGFloat(i) - position) < 1.75
-            if zoom > 0 && offscreen && !detail {
+            let detail = clampedZoom > 0 && abs(CGFloat(i) - position) < 1.75
+            if clampedZoom > 0 && offscreen && !detail {
                 cell.alpha = 0
                 cell.endDetail()
                 continue
@@ -1626,8 +1854,8 @@ private final class FilmTable: UIView, UIScrollViewDelegate {
                 cell.glow.center = cell.center
             }
             cell.show(shot, selected: selected, dim: selecting && !selected,
-                      detail: detail, exposure: zoom,
-                      light: light.offsetBy(dx: offset, dy: 0), opening: i == anchor && motion?.zoom == 0)
+                      detail: detail, exposure: clampedZoom,
+                      light: light.offsetBy(dx: offset, dy: 0), opening: i == anchor && isOpening)
         }
     }
 }
@@ -1745,7 +1973,7 @@ private final class FilmFrame: UIView {
             thumbTask?.cancel()
             endDetail()
             source = url
-            thumbnail = HDRLoader.cachedThumbnail(url)?.sensorOrientedVertical()
+            thumbnail = HDRLoader.memoryCachedThumbnail(url)?.sensorOrientedVertical()
             full = nil
             apply(thumbnail)
             badge.isHidden = shot.versions.count < 2
@@ -1777,7 +2005,8 @@ private final class FilmFrame: UIView {
                 cover.layer.removeAnimation(forKey: "intro")
                 let fade = CABasicAnimation(keyPath: "opacity")
                 fade.fromValue = opacity
-                fade.duration = 0.14
+                fade.duration = 0.18
+                fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 cover.layer.add(fade, forKey: "settle")
             }
             cover.alpha = coverOpacity
@@ -1805,12 +2034,12 @@ private final class FilmFrame: UIView {
         hdr.image = full
         guard full != nil else { return }
         cover.alpha = coverOpacity
-        if revealOnLoad {
+        if revealOnLoad || exposure >= 0.8 {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 1
             fade.toValue = 0
             fade.duration = 0.42
-            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
             cover.layer.add(fade, forKey: "intro")
         }
     }
@@ -1818,10 +2047,12 @@ private final class FilmFrame: UIView {
     private func load(_ url: URL, high: Bool) -> Task<Void, Never> {
         Task { [weak self] in
             guard !Task.isCancelled else { return }
-            let image = await Task.detached(priority: .userInitiated) {
-                high ? HDRLoader.loadHDR(from: url, maxSide: 1600)?.sensorOrientedVertical()
-                     : HDRLoader.loadThumbnailSDR(from: url, size: 480, vertical: true)
-            }.value
+            let image: UIImage?
+            if high {
+                image = await HDRLoader.loadHDRAsync(from: url, maxSide: 1600)?.sensorOrientedVertical()
+            } else {
+                image = await HDRLoader.loadThumbnailSDRAsync(from: url, size: 480, vertical: true)
+            }
             guard !Task.isCancelled, let self, self.source == url, let image else { return }
             if high { self.full = image } else { self.thumbnail = image }
             self.apply(self.full ?? self.thumbnail)
@@ -1851,7 +2082,12 @@ private actor Renderer {
     private var cachedExposure: Double = 0
     private var cachedMeta: [String: Any] = [:]
     private var cachedLens: Lens = .back1x
-    private var cachedISO: Float = 0
+
+    func clearCache() {
+        cachedKey = nil
+        cachedLinear = nil
+        cachedMeta = [:]
+    }
 
     /// Fast interactive preview render (~15–25ms on GPU for exposure/contrast/saturation/look/highlights changes).
     func render(_ shot: Shot, _ d: DevelopSettings) throws -> UIImage? {
@@ -1902,7 +2138,9 @@ private actor Renderer {
             }
             if d.defringe == true { lin = Developer.removeFringes(lin) }
             lin = Developer.cleanShadows(lin, iso: job.iso, settings: d)
-            if job.lens.isFront, d.portraitFill == true { lin = Developer.fillBacklitPortrait(lin) }
+            if job.lens.isFront, d.portraitFill == true, !Developer.didFlashFire(in: job.metadata) {
+                lin = Developer.fillBacklitPortrait(lin)
+            }
 
             // Materialize into an in-memory half-float texture so subsequent slider drags are instant
             guard let materialized = Developer.ctx.createCGImage(
@@ -1919,7 +2157,6 @@ private actor Renderer {
             cachedExposure = exp0
             cachedMeta = meta
             cachedLens = lens
-            cachedISO = job.iso
         }
 
         try Task.checkCancellation()
@@ -1949,9 +2186,12 @@ private actor Renderer {
         }
 
         try Task.checkCancellation()
-        if d.hdr, let heifData = Developer.encode(sdr: sdr, hdr: hdr, meta: [:], quality: .compact),
-           let hdrImg = HDRLoader.loadHDR(from: heifData) {
-            return hdrImg
+        // Render directly into a half-float Extended Display P3 CGImage for native
+        // EDR display in ~10-15ms — eliminates the slow HEIF encode+decode round-trip.
+        if d.hdr, let extP3 = CGColorSpace(name: CGColorSpace.extendedDisplayP3),
+           let cg = Developer.ctx.createCGImage(hdr.settingAlphaOne(in: hdr.extent),
+                                                from: hdr.extent, format: .RGBAh, colorSpace: extP3) {
+            return UIImage(cgImage: cg)
         }
         guard let cg = Developer.ctx.createCGImage(sdr, from: sdr.extent, format: .RGBA8, colorSpace: Developer.p3) else { return nil }
         return UIImage(cgImage: cg)
@@ -1978,6 +2218,9 @@ private struct AdjustmentPan: UIGestureRecognizerRepresentable {
             list = nil
             var view = touch.view
             while let current = view {
+                if current is UISlider || current is UISwitch || current is UISegmentedControl {
+                    return false
+                }
                 if let scroll = current as? UIScrollView,
                    scroll.contentSize.height + scroll.adjustedContentInset.top +
                    scroll.adjustedContentInset.bottom > scroll.bounds.height {
@@ -2022,6 +2265,7 @@ private struct AdjustmentPan: UIGestureRecognizerRepresentable {
 struct Review: View {
     let shot: Shot
     let initialURL: URL
+    var initialImage: UIImage? = nil
     let onVersionsChanged: (URL) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var d = DevelopSettings()
@@ -2035,6 +2279,8 @@ struct Review: View {
     @State private var loading = true
     @State private var ready = false
     @State private var entered = false
+    @State private var renderTask: Task<Void, Never>?
+    @State private var pendingSettings: DevelopSettings?
     @State var collapsed = false
     @State private var scrollPosition = ScrollPosition(edge: .top)
     @State private var measuredHeight: CGFloat = 360
@@ -2048,7 +2294,7 @@ struct Review: View {
     @State private var isFront = false
     @State private var missingRecipe = false
 
-    private var motion: Animation { .easeInOut(duration: reduceMotion ? 0.12 : 0.3) }
+    private var motion: Animation { .spring(duration: reduceMotion ? 0.14 : 0.38, bounce: 0.06) }
 
     var body: some View {
         GeometryReader { geo in
@@ -2069,18 +2315,20 @@ struct Review: View {
                                                   uniformBottomCorners: .concentric)
             ZStack(alignment: .bottom) {
                 Color.black
-                RAWPreview(image: (before ? original : rendered) ?? original, url: initialURL,
-                           top: insets.top, bottom: min(panelHeight, defaultHeight) + panelInset + 8) {
-                    floatingControls
-                }
+                RAWPreview(image: (before ? original : rendered) ?? original ?? initialImage ?? HDRLoader.cachedThumbnail(initialURL),
+                           url: initialURL,
+                           top: insets.top,
+                           bottom: min(panelHeight, defaultHeight) + panelInset + 8,
+                           active: entered,
+                           animateInsets: dragStart == nil)
                 .frame(width: geo.size.width, height: full)
-                .opacity(entered ? 1 : 0)
 
                 VStack(spacing: 8) {
                     if !message.isEmpty {
                         Text(message).font(.caption.weight(.medium))
                             .padding(.horizontal, 14).padding(.vertical, 7)
                             .glassEffect(.regular, in: .capsule)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     }
                     panel(progress: progress, height: panelHeight, limit: limit)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2094,6 +2342,7 @@ struct Review: View {
                             withAnimation(motion) { listHeight = nil }
                         }
                 }
+                .animation(.spring(duration: reduceMotion ? 0.14 : 0.28, bounce: 0.0), value: message)
                 .padding(.bottom, panelInset)
                 .offset(y: entered ? 0 : panelHeight + 80)
                 .opacity(entered ? 1 : 0)
@@ -2102,66 +2351,93 @@ struct Review: View {
             .ignoresSafeArea(.container, edges: .vertical)
         }
         .background(Color.black.ignoresSafeArea())
+        .background(EnableInteractivePop())
         .tint(.yellow)
         .disabled(saving)
-        .toolbar(.hidden, for: .navigationBar, .bottomBar)
-        .persistentSystemOverlays(.hidden)
-        .navigationBarBackButtonHidden()
-        .task {
-            guard !ready else { return }
-            original = HDRLoader.cachedThumbnail(initialURL)
-            let version = shot.versions.first { $0.url == initialURL }
-            let recipe = version?.recipe ?? shot.recipe
-            missingRecipe = recipe == nil
-            isFront = recipe?.front ?? shot.baseStemName.contains("_front")
-            baseline = recipe?.settings ?? DevelopSettings()
-            d = baseline
-            ready = true
-            await Task.yield()
-            withAnimation(motion) { entered = true }
-            let image = await Task.detached(priority: .userInitiated) {
-                HDRLoader.loadHDR(from: initialURL, maxSide: 2400)
-            }.value
-            if !Task.isCancelled, let image { original = image }
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .bottomBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .tint(.yellow)
+                .accessibilityLabel("返回照片")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if let savedURL, savedSettings == d {
+                    ShareLink(item: savedURL) {
+                        Label("分享新成片", systemImage: "square.and.arrow.up")
+                    }
+                    .tint(.yellow)
+                } else {
+                    Button("保存新版本") { save() }
+                        .font(.subheadline.weight(.semibold))
+                        .tint(.yellow)
+                        .disabled(loading || rendered == nil || before || saving)
+                        .accessibilityIdentifier("saveCopy")
+                }
+            }
         }
-        .task(id: ready ? d : nil) {
+        .persistentSystemOverlays(.hidden)
+        .task {
+            if !ready {
+                original = initialImage ?? HDRLoader.memoryCachedThumbnail(initialURL)
+                let version = shot.versions.first { $0.url == initialURL }
+                let recipe = version?.recipe ?? shot.recipe
+                missingRecipe = recipe == nil
+                isFront = recipe?.front ?? shot.baseStemName.contains("_front")
+                baseline = recipe?.settings ?? DevelopSettings()
+                d = baseline
+                ready = true
+                scheduleRender(baseline)
+            }
+            if !entered {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return }
+                withAnimation(.spring(duration: reduceMotion ? 0.14 : 0.36, bounce: 0.08)) {
+                    entered = true
+                }
+            }
+            if original == nil || initialImage == nil {
+                let image = await HDRLoader.loadHDRAsync(from: initialURL, maxSide: 2400)
+                if !Task.isCancelled, let image { original = image }
+            }
+        }
+        .onChange(of: d) { _, newValue in
             guard ready else { return }
-            loading = true
-            message = ""
-            let settings = d
-            try? await Task.sleep(for: .milliseconds(40))
-            guard !Task.isCancelled else { return }
-            let image = try? await Renderer.shared.render(shot, settings)
-            guard !Task.isCancelled else { return }
-            rendered = image
-            if image == nil { message = "无法显影，请检查 DNG 与包围曝光副帧" }
-            loading = false
+            scheduleRender(newValue)
+        }
+        .onDisappear {
+            renderTask?.cancel()
+            renderTask = nil
+            pendingSettings = nil
+            Task { await Renderer.shared.clearCache() }
         }
     }
 
-    private var floatingControls: some View {
-        HStack {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.left").font(.headline)
+    private func scheduleRender(_ settings: DevelopSettings) {
+        pendingSettings = settings
+        guard renderTask == nil else { return }
+        if rendered == nil { loading = true }
+        message = ""
+        renderTask = Task {
+            while let next = pendingSettings {
+                pendingSettings = nil
+                let image = try? await Renderer.shared.render(shot, next)
+                if Task.isCancelled { break }
+                if let image {
+                    rendered = image
+                    loading = false
+                } else {
+                    message = "无法显影，请检查 DNG 与包围曝光副帧"
+                    loading = false
+                }
             }
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("返回照片")
-            Spacer()
-            if let savedURL, savedSettings == d {
-                ShareLink(item: savedURL) { Label("分享新成片", systemImage: "square.and.arrow.up") }
-            } else {
-                Button("保存新版本") { save() }
-                    .font(.subheadline.weight(.semibold))
-                    .disabled(loading || rendered == nil || before)
-                    .accessibilityIdentifier("saveCopy")
-            }
+            renderTask = nil
         }
-        .buttonStyle(.glass)
-        .controlSize(.large)
-        .tint(.white)
-        .disabled(saving)
-        .padding(.horizontal, 16)
-        .preferredColorScheme(.dark)
     }
 
     private func toggleList() {
@@ -2173,7 +2449,7 @@ struct Review: View {
     }
 
     private func toneStop(rows: Int) -> CGFloat {
-        106 + CGFloat(rows) * (toneRowHeight + 6)
+        118 + CGFloat(rows) * (toneRowHeight + 6)
     }
 
     private func moveList(_ pan: UIPanGestureRecognizer, from visible: CGFloat, preferred: CGFloat, limit: CGFloat) {
@@ -2206,7 +2482,10 @@ struct Review: View {
             } else {
                 target = abs(projected - preferred) < 28 ? preferred : min(limit, max(180, projected))
             }
-            withAnimation(.timingCurve(0.2, 0.75, 0.28, 1, duration: reduceMotion ? 0.1 : 0.24)) {
+            let currentHeight = listHeight ?? visible
+            let delta = target - currentHeight
+            let initialVelocity: Double = abs(delta) > 1 ? min(12, max(-12, Double(-velocity / delta))) : 0
+            withAnimation(.interpolatingSpring(duration: reduceMotion ? 0.12 : 0.34, bounce: 0.04, initialVelocity: initialVelocity)) {
                 dragStart = nil
                 if target < limit { scrollPosition.scrollTo(edge: .top) }
                 collapsed = target == Self.compactHeight
@@ -2283,18 +2562,25 @@ struct Review: View {
 
     private func toneRow(_ title: String, _ value: Binding<Float>,
                          range: ClosedRange<Float> = -1...1, ev: Bool = true) -> some View {
-        HStack(spacing: 4) {
+        let shown = abs(value.wrappedValue) < 0.005 ? Float(0) : value.wrappedValue
+        return HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline.weight(.medium))
-                Text(ev ? String(format: "%+.2f EV", value.wrappedValue) :
-                     String(format: "%+.0f", value.wrappedValue * 100))
+                Text(ev ? String(format: "%+.2f EV", shown) :
+                     String(format: "%+.0f", shown * 100))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }.frame(minWidth: 74, alignment: .leading)
-            Button { value.wrappedValue = max(range.lowerBound, value.wrappedValue - 0.01) } label: {
+            Button {
+                let stepped = ((value.wrappedValue - 0.01) * 100).rounded() / 100
+                value.wrappedValue = max(range.lowerBound, stepped)
+            } label: {
                 Image(systemName: "minus").frame(width: 34, height: 44).contentShape(Rectangle())
             }.accessibilityLabel("降低" + title)
             Slider(value: value, in: range, step: 0.01).accessibilityLabel(title)
-            Button { value.wrappedValue = min(range.upperBound, value.wrappedValue + 0.01) } label: {
+            Button {
+                let stepped = ((value.wrappedValue + 0.01) * 100).rounded() / 100
+                value.wrappedValue = min(range.upperBound, stepped)
+            } label: {
                 Image(systemName: "plus").frame(width: 34, height: 44).contentShape(Rectangle())
             }.accessibilityLabel("提高" + title)
         }.buttonStyle(.borderless)
@@ -2406,6 +2692,20 @@ struct Review: View {
                 savedSettings = d
                 onVersionsChanged(newURL)
             }
+        }
+    }
+}
+
+/// Re-enables native left-edge interactive pop gesture when using a custom yellow Liquid Glass back button.
+private struct EnableInteractivePop: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+            navigationController?.interactivePopGestureRecognizer?.delegate = nil
         }
     }
 }

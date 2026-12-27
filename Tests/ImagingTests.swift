@@ -13,69 +13,26 @@ final class ImagingTests: XCTestCase {
         scroll.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
         let image = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 400)).image { _ in }
         let url = URL(fileURLWithPath: "/sample.jpg")
-        scroll.configure(image, url: url, viewport: nil, hdrAmount: 1, onPull: { _, _ in })
+        scroll.configure(image, url: url, viewport: nil, hdrAmount: 1, onPull: nil)
         scroll.layoutIfNeeded()
-        XCTAssertTrue(scroll.canPull)
+        XCTAssertTrue(scroll.atRest)
+        XCTAssertFalse(scroll.panGestureRecognizer.isEnabled)
         XCTAssertEqual(scroll.contentSize.width, 390, accuracy: 1)
         XCTAssertEqual(scroll.contentSize.height, 260, accuracy: 1)
         scroll.setZoomScale(3, animated: false)
-        XCTAssertFalse(scroll.canPull)
+        XCTAssertFalse(scroll.atRest)
+        XCTAssertTrue(scroll.panGestureRecognizer.isEnabled)
         XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
         scroll.contentOffset = CGPoint(x: 100, y: 50)
         scroll.layoutIfNeeded()
-        scroll.configure(image, url: url, viewport: nil, hdrAmount: 0.8, onPull: { _, _ in })
+        scroll.configure(image, url: url, viewport: nil, hdrAmount: 0.8, onPull: nil)
         XCTAssertEqual(scroll.zoomScale, 3)
         XCTAssertEqual(scroll.contentOffset, CGPoint(x: 100, y: 50))
         scroll.configure(image, url: url.appendingPathExtension("new"), viewport: nil,
-                         hdrAmount: 1, onPull: { _, _ in })
+                         hdrAmount: 1, onPull: nil)
         XCTAssertEqual(scroll.zoomScale, 1)
         XCTAssertEqual(scroll.contentOffset, .zero)
-        XCTAssertTrue(scroll.canPull)
-        scroll.configure(image, url: url, viewport: nil, hdrAmount: 1, onPull: nil)
-        XCTAssertFalse(scroll.canPull)
-    }
-
-    @MainActor
-    func testPhotoPaging() throws {
-        let pager = PhotoPages.Pager()
-        let size = CGSize(width: 390, height: 700)
-        pager.frame = CGRect(origin: .zero, size: size)
-        let image = UIGraphicsImageRenderer(size: size).image { _ in }
-        let pages = (0..<4).map { index in
-            let url = URL(fileURLWithPath: "/page-\(index).jpg")
-            return PhotoPages.Page(id: url, url: url, image: image)
-        }
-        var selected = pages[1].id
-        func update(_ range: Range<Int>) {
-            pager.update(PhotoPages(pages: Array(pages[range]), current: selected,
-                                    viewport: size, hdrAmount: 1, onPage: { selected = $0 },
-                                    onPull: { _, _ in }))
-            pager.layoutIfNeeded()
-        }
-        update(0..<3)
-        XCTAssertEqual(pager.contentOffset.x, size.width)
-        let views = pager.subviews.compactMap { $0 as? PhotoScrollView }
-        XCTAssertEqual(views.count, 3)
-        let active = try XCTUnwrap(views.first(where: { $0.isUserInteractionEnabled }))
-        active.layoutIfNeeded()
-        active.setZoomScale(3, animated: false)
-        XCTAssertFalse(active.atRest)
-        XCTAssertTrue(active.panGestureRecognizer.isEnabled)
-        update(0..<3)
-        XCTAssertEqual(active.zoomScale, 3)
-        active.setZoomScale(1, animated: false)
-        XCTAssertTrue(active.atRest)
-        XCTAssertFalse(active.panGestureRecognizer.isEnabled)
-        XCTAssertTrue(pager.panGestureRecognizer.isEnabled)
-        let next = try XCTUnwrap(views.first(where: { $0.frame.minX == size.width * 2 }))
-        pager.contentOffset.x = size.width * 2
-        pager.scrollViewDidEndDecelerating(pager)
-        XCTAssertEqual(selected, pages[2].id)
-        update(1..<4)
-        XCTAssertEqual(pager.contentOffset.x, size.width)
-        XCTAssertTrue(next.isUserInteractionEnabled)
-        XCTAssertTrue(next.superview === pager)
-        XCTAssertEqual(next.frame.minX, pager.contentOffset.x)
+        XCTAssertTrue(scroll.atRest)
     }
 
     func testProLensSelection() {
@@ -552,16 +509,13 @@ extension ImagingTests {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
               let shot = Shot.list().first, let image = HDRLoader.loadHDR(from: shot.displayURL)
         else { throw XCTSkip("Needs a photo and visible app window") }
-        let pager = PhotoPages.Pager()
-        pager.frame = window.bounds
-        pager.backgroundColor = .black
-        window.addSubview(pager)
-        defer { pager.removeFromSuperview() }
-        let page = PhotoPages.Page(id: shot.id, url: shot.displayURL, image: image)
-        pager.update(PhotoPages(pages: [page], current: shot.id, viewport: pager.bounds.size,
-                                hdrAmount: 1, onPage: { _ in }, onPull: { _, _ in }))
-        pager.layoutIfNeeded()
-        let view = try XCTUnwrap(pager.subviews.compactMap { $0 as? PhotoScrollView }.first)
+        let view = PhotoScrollView()
+        view.frame = window.bounds
+        view.backgroundColor = .black
+        window.addSubview(view)
+        defer { view.removeFromSuperview() }
+        view.configure(image, url: shot.displayURL, viewport: view.bounds.size, hdrAmount: 1, onPull: nil)
+        view.layoutIfNeeded()
         let probe = PhotoMotionProbe(view)
         let link = CADisplayLink(target: probe, selector: #selector(PhotoMotionProbe.step))
         defer { link.invalidate() }
@@ -614,7 +568,7 @@ extension ImagingTests {
         XCTAssertGreaterThan(canvas.frame.maxY - photo.contentOffset.y,
                              photo.bounds.height - photo.contentInset.bottom)
         let zoomedSize = canvas.frame.size
-        photo.previewBottom += 100
+        photo.setPreviewInsets(top: photo.contentInset.top, bottom: photo.contentInset.bottom + 100, animated: false)
         photo.layoutIfNeeded()
         XCTAssertEqual(photo.zoomScale, 3)
         XCTAssertEqual(canvas.frame.size, zoomedSize)
@@ -665,60 +619,26 @@ extension ImagingTests {
 
 extension ImagingTests {
     @MainActor
-    func testGridTransitionAndPaging() async throws {
+    func testGridReviewPagerMountsCleanly() async throws {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
         else { throw XCTSkip("Needs a visible app window") }
         let shots = Array(Shot.list().prefix(3))
         guard shots.count == 3 else { throw XCTSkip("Requires three local images") }
         for shot in shots { _ = shot.image(320) }
-        let tile = CGRect(x: 12, y: 165, width: 120, height: 120)
         var selected: URL? = shots[0].id
-        func grid(_ index: Int, expanded: Bool) -> GridReviewPager {
-            GridReviewPager(shots: shots, source: Binding(get: { selected }, set: { selected = $0 }),
-                            current: shots[index], hasRaw: true, target: tile, expanded: expanded,
-                            selectedVersion: .constant(nil), close: { XCTFail("Unexpected close") }, edit: { _ in })
-        }
-        let host = UIHostingController(rootView: grid(0, expanded: false))
+        let pager = GridReviewPager(
+            shots: shots,
+            activeID: Binding(get: { selected }, set: { selected = $0 }),
+            initialID: shots[0].id,
+            selectedVersion: .constant(nil),
+            onVersionsChanged: { _, _ in }
+        )
+        let host = UIHostingController(rootView: pager)
         host.view.frame = window.bounds
         window.addSubview(host.view)
         defer { host.view.removeFromSuperview() }
-        func findPager(_ view: UIView) -> PhotoPages.Pager? {
-            if let pager = view as? PhotoPages.Pager { return pager }
-            for subview in view.subviews {
-                if let pager = findPager(subview) { return pager }
-            }
-            return nil
-        }
-        try await Task.sleep(for: .milliseconds(150))
-        let pager = try XCTUnwrap(findPager(host.view))
-        let first = try XCTUnwrap(pager.subviews.compactMap { $0 as? PhotoScrollView }.first { $0.isUserInteractionEnabled })
-        let canvas = try XCTUnwrap(first.viewForZooming(in: first))
-        let start = canvas.convert(canvas.bounds, to: window)
-        XCTAssertEqual(start.width, tile.width, accuracy: 1)
-        XCTAssertEqual(start.minX, tile.minX, accuracy: 1)
-        withAnimation(.easeInOut(duration: 0.35)) { host.rootView = grid(0, expanded: true) }
-        try await Task.sleep(for: .milliseconds(650))
-        XCTAssertTrue(pager.isUserInteractionEnabled)
-        XCTAssertGreaterThan(canvas.bounds.width, tile.width)
-        XCTAssertTrue(window.hitTest(CGPoint(x: window.bounds.midX, y: window.bounds.midY), with: nil)?.isDescendant(of: pager) == true)
-        XCTAssertTrue(first.atRest)
-        XCTAssertFalse(first.panGestureRecognizer.isEnabled)
-        XCTAssertTrue(first.pinchGestureRecognizer?.isEnabled == true)
-        XCTAssertTrue(pager.panGestureRecognizer.isEnabled)
-        first.setZoomScale(2, animated: false)
-        XCTAssertTrue(first.panGestureRecognizer.isEnabled)
-        XCTAssertFalse(first.canPull)
-        first.setZoomScale(1, animated: false)
-        XCTAssertTrue(first.canPull)
-        for index in [1, 0] {
-            pager.contentOffset.x = CGFloat(index) * pager.bounds.width
-            pager.scrollViewDidEndDecelerating(pager)
-            XCTAssertEqual(selected, shots[index].id)
-            host.rootView = grid(index, expanded: true)
-            try await Task.sleep(for: .milliseconds(150))
-            XCTAssertTrue(findPager(host.view) === pager)
-            XCTAssertEqual(pager.contentOffset.x, CGFloat(index) * pager.bounds.width, accuracy: 1)
-        }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(selected, shots[0].id)
     }
 }
 

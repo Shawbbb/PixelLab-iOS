@@ -53,11 +53,7 @@ final class LinearMerge: CIFilter {
 struct RAWFrame { let data: Data; let exposure: Double }
 
 enum Stacker {
-    static let ctx = CIContext(options: [
-        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!,
-        .workingFormat: CIFormat.RGBAh,
-        .cacheIntermediates: false,
-    ])
+    static var ctx: CIContext { Developer.ctx }
 
     /// Builds a merge filter for `frames` (brightest first = reference). Returns nil for one frame.
     /// `configure` must apply the same development settings to every CIRAWFilter.
@@ -120,11 +116,13 @@ enum Stacker {
     /// Global translation that maps `moving` onto `reference`, in full-resolution pixels.
     static func align(reference: CIImage, moving: CIImage) -> CGPoint? {
         let e = reference.extent
+        guard e.width > 0, e.height > 0 else { return nil }
         let s = 1024 / max(e.width, e.height)
         let box = CGRect(x: 0, y: 0, width: (e.width * s).rounded(.down), height: (e.height * s).rounded(.down))
         let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
         func small(_ i: CIImage) -> CGImage? {
-            let t = i.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY).scaledBy(x: s, y: s))
+            let t = i.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+                .transformed(by: CGAffineTransform(scaleX: s, y: s))
             return ctx.createCGImage(t.cropped(to: box), from: box, format: .RGBA8, colorSpace: srgb)
         }
         guard let a = small(reference), let b = small(moving) else { return nil }

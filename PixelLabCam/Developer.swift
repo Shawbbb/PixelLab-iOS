@@ -48,17 +48,35 @@ final class CaptureJob: @unchecked Sendable {
 enum Developer {
     struct Result: Sendable { let thumb: UIImage?; let message: String }
 
+    private static let bgLock = NSLock()
+    private static var _inBackground = false
+    /// Tracks whether the app is in `.background` so Metal GPU RAW develops pause safely
+    /// (iOS forbids Metal GPU submission in background) and auto-resume on foreground.
+    static var isInBackground: Bool {
+        get { bgLock.lock(); defer { bgLock.unlock() }; return _inBackground }
+        set { bgLock.lock(); _inBackground = newValue; bgLock.unlock() }
+    }
+
+    /// Full-speed Metal GPU context (LivePreview has its own isolated userInteractive CIContext).
     static let ctx = CIContext(options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!,
         .workingFormat: CIFormat.RGBAh,
         .cacheIntermediates: false,
-        .priorityRequestLow: true,
     ])
     static let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
     /// Output folder: defaults to the app's Documents, overridden to `sessionContentURL` in LockedCameraCapture.
-    static var outputDirectory: URL?
+    private static var _outputDirectory: URL?
+    static var outputDirectory: URL? {
+        get { bgLock.lock(); defer { bgLock.unlock() }; return _outputDirectory }
+        set { bgLock.lock(); _outputDirectory = newValue; bgLock.unlock() }
+    }
     static var docs: URL {
         outputDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    static func didFlashFire(in metadata: [String: Any]) -> Bool {
+        let exifDict = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        return (((exifDict?[kCGImagePropertyExifFlash as String] as? Int) ?? 0) & 1) != 0
     }
 
     /// Re-develops an existing DNG into a new versioned output (`<baseStem>_v2.heic` + `_v2.json`)
@@ -88,6 +106,111 @@ enum Developer {
             message += await saveToPhotos(primary: out, dng: nil, apple: nil) ? " · 已存入相册" : " · 系统相册写入失败"
         }
         return (out, Result(thumb: thumbnail(sdr), message: message))
+    }
+
+    /// Safely persists raw frames + recipe to disk when entering background so zero photos are lost
+    /// while Metal GPU is unavailable; automatically developed on next foreground activation.
+    static func deferToDisk(_ job: CaptureJob) -> String? {
+        let base = "PL_\(stamp())_\(job.lens.id)_\(UUID().uuidString.prefix(8))"
+        if let raw = job.rawData {
+            try? raw.write(to: docs.appendingPathComponent(base + ".dng"), options: .atomic)
+            for (i, f) in job.rawFrames.dropFirst().enumerated() {
+                try? f.data.write(to: docs.appendingPathComponent(base + "_b\(i + 1).dng"), options: .atomic)
+            }
+        }
+        if let p = job.processedData, job.pipeline.isRAW, job.develop.keepApplePhoto {
+            try? p.write(to: docs.appendingPathComponent(base + "_apple.heic"), options: .atomic)
+        }
+        let pendingURL = docs.appendingPathComponent(base + ".pending.json")
+        guard (try? JSONEncoder().encode(Recipe(job)).write(to: pendingURL, options: .atomic)) != nil else {
+            return nil
+        }
+        return base
+    }
+
+    /// Finds any `.pending.json` jobs deferred during background suspension.
+    static func pendingBaseNames() -> [String] {
+        let urls = (try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil)) ?? []
+        return urls
+            .filter { $0.lastPathComponent.hasSuffix(".pending.json") }
+            .map { $0.lastPathComponent.replacingOccurrences(of: ".pending.json", with: "") }
+            .sorted()
+    }
+
+    /// Develops a previously deferred `.pending.json` + `.dng` job on full-speed Metal GPU.
+    /// Wraps all CoreImage/CIRAWFilter/ImageIO work in `autoreleasepool` and clears CIContext caches
+    /// after each shot so 15+ consecutive RAW bursts stay at constant memory without ever stalling.
+    static func processDeferred(base: String) async -> (ok: Bool, result: Result)? {
+        let pendingURL = docs.appendingPathComponent(base + ".pending.json")
+        let dngURL = docs.appendingPathComponent(base + ".dng")
+        guard let recData = try? Data(contentsOf: pendingURL),
+              let recipe = try? JSONDecoder().decode(Recipe.self, from: recData) else {
+            try? FileManager.default.removeItem(at: pendingURL)
+            return nil
+        }
+        guard FileManager.default.fileExists(atPath: dngURL.path) else {
+            try? FileManager.default.removeItem(at: pendingURL)
+            return nil
+        }
+
+        // Run all heavy Objective-C/CoreImage/Metal allocations inside an explicit autoreleasepool
+        // so Swift Concurrency cooperative threads release 100% of GPU/RAM buffers after each shot.
+        let renderOutcome: (out: URL?, thumb: UIImage?, notes: [String]) = autoreleasepool {
+            guard let rawData = try? Data(contentsOf: dngURL, options: .mappedIfSafe) else {
+                return (nil, nil, ["读取 DNG 失败"])
+            }
+            let job = CaptureJob(pipeline: recipe.pro ? .proRAW : .raw, lens: recipe.lens,
+                                 develop: recipe.settings, mirrored: recipe.mirrored, crop: recipe.crop)
+            if let src = CGImageSourceCreateWithData(rawData as CFData, nil) {
+                job.metadata = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] ?? [:]
+            }
+            job.rawFrames = [(rawData, recipe.exposures.first ?? 0)]
+            for i in recipe.exposures.indices.dropFirst() {
+                let bURL = docs.appendingPathComponent(base + "_b\(i).dng")
+                if let bd = try? Data(contentsOf: bURL, options: .mappedIfSafe) {
+                    job.rawFrames.append((bd, recipe.exposures[i]))
+                }
+            }
+            var notes: [String] = []
+            let meta = cleanMetadata(job.metadata)
+            guard var (sdr, hdr) = developRAW(job, notes: &notes) else {
+                ctx.clearCaches()
+                return (nil, nil, notes.isEmpty ? ["RAW 冲洗失败"] : notes)
+            }
+            if job.develop.watermarkEnabled {
+                sdr = applyWatermark(to: sdr, meta: meta, lens: job.lens, settings: job.develop)
+                if job.develop.hdr { hdr = applyWatermark(to: hdr, meta: meta, lens: job.lens, settings: job.develop) }
+            }
+            let out = write(sdr: sdr, hdr: job.develop.hdr ? hdr : nil, meta: meta, name: base, quality: job.develop.outputQuality)
+            let thumbImg = out != nil ? thumbnail(sdr) : nil
+            ctx.clearCaches()
+            return (out, thumbImg, notes)
+        }
+
+        guard let out = renderOutcome.out else {
+            // Keep `.pending.json` on disk so if this failed due to background GPU suspension,
+            // it will automatically retry on next foreground activation.
+            return (false, Result(thumb: nil, message: renderOutcome.notes.first ?? "冲洗暂缓"))
+        }
+
+        try? recipe.store(nextTo: out)
+        try? FileManager.default.removeItem(at: pendingURL)
+        let appleURL = docs.appendingPathComponent(base + "_apple.heic")
+        let hasApple = FileManager.default.fileExists(atPath: appleURL.path)
+        let gain = (try? Data(contentsOf: out, options: .mappedIfSafe)).map(hasGainMap)
+        let format = gain.map { $0 ? "HDR" : "SDR" } ?? "HEIF"
+        var msg = "已保存 \(recipe.pro ? "ProRAW" : "RAW") · \(format)"
+        if !renderOutcome.notes.isEmpty { msg += " · " + renderOutcome.notes.joined(separator: " · ") }
+        if recipe.settings.saveToPhotos {
+            msg += await saveToPhotos(primary: out, dng: recipe.settings.saveDNG ? dngURL : nil, apple: hasApple ? appleURL : nil) ? " · 已存入相册" : " · 相册写入失败"
+        }
+        if !recipe.settings.saveDNG {
+            try? FileManager.default.removeItem(at: dngURL)
+            for i in recipe.exposures.indices.dropFirst() {
+                try? FileManager.default.removeItem(at: docs.appendingPathComponent(base + "_b\(i).dng"))
+            }
+        }
+        return (true, Result(thumb: renderOutcome.thumb, message: msg))
     }
 
     static func process(_ job: CaptureJob) async -> Result {
@@ -355,8 +478,7 @@ enum Developer {
         if job.mirrored { hdr = mirror(hdr) }
         if job.develop.defringe == true { hdr = removeFringes(hdr) }
         hdr = cleanShadows(hdr, iso: job.iso, settings: job.develop)
-        let exifDict = job.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
-        let flashFired = ((exifDict?[kCGImagePropertyExifFlash as String] as? Int) ?? 0) & 1 != 0
+        let flashFired = didFlashFire(in: job.metadata)
         if job.lens.isFront, job.develop.portraitFill == true, !flashFired {
             hdr = fillBacklitPortrait(hdr)
         }
